@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "buffalo-access-bridge"
+version = "0.1.0"
+description = "Host-side ACP discovery and diagnostics for Buffalo NAS devices"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [{ name = "Buffalo Access Bridge contributors" }]
+dependencies = []
+
+[project.scripts]
+babb = "buffalo_access_bridge.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

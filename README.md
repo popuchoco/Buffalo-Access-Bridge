@@ -90,7 +90,7 @@ babb restore-login --target 192.0.2.10 --profile profiles/LS520DE-fw4.54.json --
 babb reset-ssh-root --target 192.0.2.10 --profile profiles/LS520DE-fw4.54.json --ttl-minutes 15 --allow-experimental --apply
 ```
 
-`PermitEmptyPasswords` 是 sshd 全域設定，不限 root；工具會先檢查並拒絕仍有其他空密碼帳號的狀態。空密碼 root SSH 仍會讓可連到 TCP 22 的主機直接嘗試以 root 登入。此功能標記為 experimental；執行前需確認網路隔離及復原能力。`--keep-root-password-empty` 會在 TTL 到期後保留空 root 密碼備份，但會還原 sshd 的空密碼限制；`--no-auto-restore` 則不安排自動復原，必須搭配 `--keep-root-password-empty`，並由操作者手動執行 `babb restore-login`。復原仍是 best-effort；斷電、重開機、網路中斷或韌體差異都可能使自動復原失敗。
+`PermitEmptyPasswords` 是 sshd 全域設定，不限 root；工具會先檢查並拒絕仍有其他空密碼帳號的狀態。若有效設定啟用 `UsePAM`，除非 profile 明確標記已驗證 PAM 可接受空密碼 root SSH，否則工具會拒絕執行；它不會自行放寬 PAM 政策。空密碼 root SSH 仍會讓可連到 TCP 22 的主機直接嘗試以 root 登入。此功能標記為 experimental；執行前需確認網路隔離及復原能力。`--keep-root-password-empty` 會在 TTL 到期後保留空 root 密碼備份，但會還原 sshd 的空密碼限制；`--no-auto-restore` 則不安排自動復原，必須搭配 `--keep-root-password-empty`，並由操作者手動執行 `babb restore-login`。復原仍是 best-effort；斷電、重開機、網路中斷或韌體差異都可能使自動復原失敗。
 
 SSH 流程只備份與還原 root 的 `/etc/shadow` 記錄，不回寫整份 shadow 檔，以免覆蓋 TTL 期間其他帳號的密碼變更。
 

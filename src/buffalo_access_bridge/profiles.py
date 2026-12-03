@@ -50,6 +50,7 @@ class SshRootLoginSpec:
     effective_argv: tuple[str, ...]
     reload_argv: tuple[str, ...]
     experimental: bool = True
+    supports_pam_empty_root_ssh: bool = False
 
 
 @dataclass(frozen=True)
@@ -159,6 +160,7 @@ def load_profile(path: str | Path) -> DeviceProfile:
         config_path = raw_ssh_root.get("config_path")
         backup_path = raw_ssh_root.get("backup_path")
         experimental = raw_ssh_root.get("experimental", True)
+        supports_pam_empty_root_ssh = raw_ssh_root.get("supports_pam_empty_root_ssh", False)
         for field, value in (("config_path", config_path), ("backup_path", backup_path)):
             if not isinstance(value, str) or re.fullmatch(r"/[A-Za-z0-9._/-]+", value) is None:
                 raise ProfileError(f"ssh_root_login.{field} must be a simple absolute path")
@@ -166,6 +168,8 @@ def load_profile(path: str | Path) -> DeviceProfile:
                 raise ProfileError(f"ssh_root_login.{field} cannot traverse parent directories")
         if not isinstance(experimental, bool):
             raise ProfileError("ssh_root_login.experimental must be a boolean")
+        if not isinstance(supports_pam_empty_root_ssh, bool):
+            raise ProfileError("ssh_root_login.supports_pam_empty_root_ssh must be a boolean")
         ssh_root_login = SshRootLoginSpec(
             config_path=config_path,
             backup_path=backup_path,
@@ -173,6 +177,7 @@ def load_profile(path: str | Path) -> DeviceProfile:
             effective_argv=_argv(raw_ssh_root.get("effective_argv"), "ssh_root_login.effective_argv"),
             reload_argv=_argv(raw_ssh_root.get("reload_argv"), "ssh_root_login.reload_argv"),
             experimental=experimental,
+            supports_pam_empty_root_ssh=supports_pam_empty_root_ssh,
         )
     return DeviceProfile(profile_id, product, firmware, channels, ssh_root_login)
 
@@ -245,7 +250,7 @@ def _ssh_root_command(client: AcpClient, command: str, *, timeout: float = 60.0)
 def _ssh_effective_settings(client: AcpClient, spec: SshRootLoginSpec) -> dict[str, str]:
     command = (
         f"{shlex.join(spec.effective_argv)} 2>/dev/null | "
-        "grep -E '^(permitrootlogin|passwordauthentication|permitemptypasswords) '")
+        "grep -E '^(permitrootlogin|passwordauthentication|permitemptypasswords|usepam) '")
     output = _ssh_root_command(client, command).output
     return dict(
         line.split(None, 1)
@@ -324,6 +329,13 @@ def reset_ssh_root_password(
         raise ProfileError("Effective SSH settings do not permit root password authentication; refusing to change unrelated policy")
     if settings.get("permitemptypasswords") != "no":
         raise ProfileError("Effective PermitEmptyPasswords is not no; refusing to overwrite an unknown SSH policy")
+    usepam = settings.get("usepam")
+    if usepam not in {"0", "1", "yes", "no"}:
+        raise ProfileError("Could not determine effective UsePAM; refusing to assume empty-password SSH will work")
+    if usepam in {"1", "yes"} and not spec.supports_pam_empty_root_ssh:
+        raise ProfileError(
+            "Effective UsePAM is enabled, but this profile has not verified PAM acceptance of an empty root SSH password"
+        )
     other_empty = _ssh_root_command(
         client,
         'while IFS=: read u h r; do [ "$u" = root ] || [ -n "$h" ] || '

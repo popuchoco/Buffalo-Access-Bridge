@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+* Fail closed when effective SSH `UsePAM` is enabled unless the matching profile explicitly verifies empty-password root SSH support; do not modify PAM policy automatically.
+
 ## 0.3.0
 
 * Add experimental TTL-guarded SSH root empty-password reset with sshd config backup, root-only shadow-entry rollback, validation, reload, and explicit rollback/keep choices.

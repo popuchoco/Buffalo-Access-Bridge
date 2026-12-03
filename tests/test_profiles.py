@@ -459,6 +459,7 @@ class ProfileTests(unittest.TestCase):
                 self.config_backup = False
                 self.keep_marker = False
                 self.other_empty = False
+                self.usepam = "no"
                 self.reload_fail = False
                 self.watchdog_fail = False
 
@@ -474,7 +475,7 @@ class ProfileTests(unittest.TestCase):
                     output = f"BABB_ROOT_PASSWORD={self.root_state}"
                 elif "grep -E '^(permitrootlogin" in command:
                     empty = "yes" if self.empty_allowed else "no"
-                    output = f"permitrootlogin yes\npasswordauthentication yes\npermitemptypasswords {empty}"
+                    output = f"usepam {self.usepam}\npermitrootlogin yes\npasswordauthentication yes\npermitemptypasswords {empty}"
                 elif "BABB_OTHER_EMPTY" in command:
                     output = "BABB_OTHER_EMPTY=YES" if self.other_empty else "BABB_OTHER_EMPTY=NO"
                 elif "grep -c '^PermitEmptyPasswords no$'" in command:
@@ -559,6 +560,13 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(client.root_state, "SET")
         self.assertFalse(client.config_backup)
 
+        client.usepam = "1"
+        with self.assertRaisesRegex(ProfileError, "UsePAM is enabled"):
+            reset_ssh_root_password(client, profile, ttl_seconds=60, allow_experimental=True)
+        self.assertEqual(client.root_state, "SET")
+        self.assertFalse(client.config_backup)
+
+        client.usepam = "no"
         client.other_empty = False
         client.watchdog_fail = True
         with self.assertRaisesRegex(ProfileError, "Could not confirm that the SSH root-login WD1 watchdog was scheduled"):

@@ -283,12 +283,12 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(client.root_state, "EMPTY")
         self.assertTrue(client.backups)
         self.assertTrue(any("passwd -d root" in command for command in client.commands))
-        oversized = [(len(command.encode("ascii")), command) for command in client.commands if len(command.encode("ascii")) > 210]
-        self.assertEqual(oversized, [])
         disable_channel(client, profile, "telnet")
         self.assertFalse(client.port_open)
         self.assertFalse(client.backups)
         self.assertEqual(client.root_state, "SET")
+        oversized = [(len(command.encode("ascii")), command) for command in client.commands if len(command.encode("ascii")) > 210]
+        self.assertEqual(oversized, [])
 
     def test_empty_root_without_auto_shutdown_requires_keep_choice(self):
         data = json.loads(json.dumps(self.data))

@@ -274,9 +274,9 @@ def _prepare_telnet_login(
 
 def _restore_telnet_login_files(client: AcpClient) -> None:
     state = client.command(
-        f"if test -f {_ROOT_SHADOW_BACKUP}; then printf 'BABB_SHADOW_BACKUP=YES\\n'; fi; "
-        f"if test -f {_SECURETTY_BACKUP}; then printf 'BABB_SECURETTY_BACKUP=YES\\n'; fi; "
-        f"if test -f {_KEEP_ROOT_EMPTY_MARKER}; then printf 'BABB_KEEP_ROOT_EMPTY=YES\\n'; fi"
+        f"test -f {_ROOT_SHADOW_BACKUP} && echo BABB_SHADOW_BACKUP=YES; "
+        f"test -f {_SECURETTY_BACKUP} && echo BABB_SECURETTY_BACKUP=YES; "
+        f"test -f {_KEEP_ROOT_EMPTY_MARKER} && echo BABB_KEEP_ROOT_EMPTY=YES"
     ).output
     has_shadow = "BABB_SHADOW_BACKUP=YES" in state
     has_securetty = "BABB_SECURETTY_BACKUP=YES" in state

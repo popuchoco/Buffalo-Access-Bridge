@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+* Shorten the Telnet rollback-state probe to fit ACP's 210-byte command limit; test the full enable/disable command sequence against that limit.
+
 ## 0.2.1
 
 * Keep `--ttl-minutes` unset in argparse and apply the 15-minute default after parsing, making the mutual-exclusion behavior explicit.

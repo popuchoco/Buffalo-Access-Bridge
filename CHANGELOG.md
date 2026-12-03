@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+* Keep `--ttl-minutes` unset in argparse and apply the 15-minute default after parsing, making the mutual-exclusion behavior explicit.
+* Document editable installation for direct unittest discovery, the single verified profile scope, and unauthenticated UDP discovery.
+* Clarify that the NAS mirror URL is fixed and the SHA-256 pin is required for direct mirror downloads.
+
 ## 0.2.0
 
 * Add explicit `--no-auto-shutdown` mode for SSH/Telnet, with IP-bound interactive acknowledgement.

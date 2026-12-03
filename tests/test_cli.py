@@ -2,7 +2,7 @@ from contextlib import redirect_stderr
 import io
 import unittest
 
-from buffalo_access_bridge.cli import _client, build_parser
+from buffalo_access_bridge.cli import _client, _requested_ttl_minutes, build_parser
 from buffalo_access_bridge.protocol import DEFAULT_TARGET_MAC
 
 
@@ -26,10 +26,16 @@ class CliTargetTests(unittest.TestCase):
             _client(args)
 
     def test_no_auto_shutdown_is_an_explicit_enable_option(self):
+        default_args = build_parser().parse_args(
+            ["enable", "ssh", "--target", "192.0.2.1"]
+        )
+        self.assertIsNone(default_args.ttl_minutes)
+        self.assertEqual(_requested_ttl_minutes(default_args), 15)
         args = build_parser().parse_args(
             ["enable", "ssh", "--target", "192.0.2.1", "--no-auto-shutdown", "--apply"]
         )
         self.assertTrue(args.no_auto_shutdown)
+        self.assertEqual(_requested_ttl_minutes(args), 0)
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             build_parser().parse_args(
                 ["enable", "ssh", "--target", "192.0.2.1", "--no-auto-shutdown", "--ttl-minutes", "15"]

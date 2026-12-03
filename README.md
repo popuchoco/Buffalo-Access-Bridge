@@ -10,6 +10,7 @@ Buffalo NAS 的 ACP 維護工具，使用 Python 3.10+ 在管理端執行。工�
 
 * 預設只產生 dry-run 計畫；實際寫入需 `--apply`、NAS ACP 管理員驗證、風險確認及再次輸入目標 IP。
 * profile 必須與 ACP 回報的產品字串及韌體版本精確相符。沒有 profile、profile 未驗證、必要程式/路徑/檔案狀態不符時，工具拒絕猜測或繼續。
+* ACP discovery 是未認證的 UDP 協議，回覆本身不是設備身份證明；工具只向使用者指定的 `--target` 發送 discovery，不做子網掃描。任何寫入動作仍須 ACP 管理員驗證及目標 IP 互動確認。
 * SSH/Telnet 預設於 TTL 到期後嘗試停用；SSH 預設 15 分鐘，Telnet 為 1–120 分鐘。只有明確帶 `--no-auto-shutdown` 才不排定自動關閉；使用者必須手動停用。此選項不建立開機常駐服務，也不保證重新啟動後的狀態。
 * root 密碼預設不清空。只有 Telnet profile 明確支援且加上 `--allow-empty-root-password` 才會改為空；有限 TTL 下預設在到期/停用時還原備份。若另外加 `--keep-root-password-empty`，工具會保留空密碼及復原備份，即使 Telnet 被停用或 TTL 到期也不會自動恢復。要恢復原密碼，先停用 Telnet，再執行 `babb restore-login`。
 * Telnet 是未加密的明文協定。任何可連到 NAS TCP 23 的主機都可能監聽認證內容或嘗試取得 root 權限。不要對網際網路公開，也不要在不可信 LAN 使用。
@@ -46,7 +47,7 @@ babb extract-busybox --deb .\busybox-static.deb --output .\babb-busybox --expect
 babb stage-busybox --target 192.0.2.10 --mac aa:bb:cc:dd:ee:ff --deb .\busybox-static.deb --expected-sha256 <DEB_SHA256> --via-nas-mirror --apply
 ```
 
-由 NAS 直接下載只適用於 profile/韌體已確認具有 `wget`、`dpkg-deb`、`sha256sum` 及可寫 `/tmp` 的情況。請不要在不核對來源與雜湊時執行第三方二進位檔。
+`--via-nas-mirror` 使用程式內固定的教育網 Debian 歷史鏡像網址，不提供任意 URL 參數；執行時必須指定套件 SHA-256。若要使用其他來源，請先在管理端取得並核對 `.deb`，再走本機 HTTP 傳輸模式。直接下載只適用於 profile/韌體已確認具有 `wget`、`dpkg-deb`、`sha256sum` 及可寫 `/tmp` 的情況。請不要在不核對來源與雜湊時執行第三方二進位檔。
 
 ## 啟動與停用
 
@@ -83,13 +84,16 @@ babb restore-login --target 192.0.2.10 --profile profiles/LS520DE-fw4.54.json --
 
 ## Profile 與支援範圍
 
-`profiles/` 中的每個設定只適用其 `match` 欄位所列的精確產品字串與韌體 regex。profile 是固定 argv/路徑，不接受遠端傳入任意 shell 文字。新增或修改 profile 前，須由操作者在目標機型驗證服務啟停、登入限制、rollback、TTL、重新啟動後狀態及可復原性。實測細節應留在受控環境；公開 profile 僅保留可執行所需的最少相容性資訊。
+`profiles/` 中的每個設定只適用其 `match` 欄位所列的精確產品字串與韌體 regex。profile 是固定 argv/路徑，不接受遠端傳入任意 shell 文字。新增或修改 profile 前，須由操作者在目標機型驗證服務啟停、登入限制、rollback、TTL、重新啟動後狀態及可復原性。實測細節應留在受控環境；公開 profile 僅保留可執行所需的最少相容性資訊。目前公開的已驗證 profile 僅有 LS520DE FW 4.54；其他機型/韌體不在已驗證範圍，工具會拒絕開通。
 
 ## 開發與測試
 
 ```powershell
+python -m pip install -e .
 python -m unittest discover -s tests -v
 ```
+
+請從 repository 根目錄執行；editable install 會把 `src/` 加入 Python 套件路徑。若不安裝，需先設定 `PYTHONPATH=src`。
 
 授權與參考來源見 [LICENSE](LICENSE)、[LICENSES](LICENSES/) 及 [THIRD_PARTY.md](THIRD_PARTY.md)。
 版本變更見 [CHANGELOG.md](CHANGELOG.md)。

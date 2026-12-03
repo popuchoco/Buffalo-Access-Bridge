@@ -57,7 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
     enable_mode.add_argument("--dry-run", action="store_true", help="只列出計畫，不傳送寫入命令")
     enable.add_argument("--profile", help="已驗證機型的 profile JSON；不給時搜尋 profiles/*.json")
     auto_close = enable.add_mutually_exclusive_group()
-    auto_close.add_argument("--ttl-minutes", type=int, default=15, help="自動關閉時間（預設 15；Telnet 1–120 分鐘）")
+    auto_close.add_argument("--ttl-minutes", type=int, help="自動關閉時間（預設 15；Telnet 1–120 分鐘）")
     auto_close.add_argument("--no-auto-shutdown", action="store_true", help="不安排自動關閉；需額外確認且必須手動停用")
     enable.add_argument("--allow-experimental", action="store_true", help="允許執行 profile 明確標記為 experimental 的通道")
     enable.add_argument("--allow-empty-root-password", action="store_true", help="明確允許 Telnet 將 root 密碼設為空")
@@ -171,7 +171,7 @@ def _enable(args: argparse.Namespace) -> int:
     if spec is None:
         print(f"拒絕開通：profile {profile.profile_id!r} 沒有 {args.channel} 設定。", file=sys.stderr)
         return 3
-    ttl_minutes = 0 if args.no_auto_shutdown else args.ttl_minutes
+    ttl_minutes = _requested_ttl_minutes(args)
     if ttl_minutes < 0 or ttl_minutes > 240:
         print("--ttl-minutes 必須介於 0 到 240。", file=sys.stderr)
         return 2
@@ -271,6 +271,12 @@ def _enable(args: argparse.Namespace) -> int:
     except (AcpTransportError, OSError, ValueError, ProfileError) as exc:
         print(f"開通/關閉失敗：{exc}", file=sys.stderr)
         return 1
+
+
+def _requested_ttl_minutes(args: argparse.Namespace) -> int:
+    if args.no_auto_shutdown:
+        return 0
+    return 15 if args.ttl_minutes is None else args.ttl_minutes
 
 
 def _profile_paths(profile_arg: str | None) -> list[Path]:

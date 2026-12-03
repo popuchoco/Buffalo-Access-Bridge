@@ -5,6 +5,7 @@
 * Split device profile schema, shared login-state probes, channel orchestration, SSH/PAM lifecycle, and Telnet recovery into focused modules.
 * Keep `profiles.py` as a compatibility facade while the CLI imports the responsibility-specific modules directly.
 * Add a de-identified hardware validation record with explicit test scope and untested TTL/watchdog cases.
+* Publish English and Traditional Chinese README editions and set an English GitHub repository description.
 
 ## 0.3.2
 

@@ -74,6 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_target_options(stage)
     stage.add_argument("--deb", required=True, help="本機 Debian armhf busybox-static .deb 路徑")
     stage.add_argument("--expected-sha256", help="可選：套件檔預期 SHA-256")
+    stage.add_argument("--http-port", type=int, default=0, help="管理端 HTTP 監聽埠；0 表示系統自動選擇，可用固定埠設定精確防火牆規則")
     stage.add_argument("--apply", action="store_true", help="要求 NAS 以 wget 拉取檔案並放入 /tmp")
     return parser
 
@@ -272,6 +273,9 @@ def _extract_busybox(args: argparse.Namespace) -> int:
 
 
 def _stage_busybox(args: argparse.Namespace) -> int:
+    if not 0 <= args.http_port <= 65535:
+        print("--http-port 必須為 0 或 1 到 65535。", file=sys.stderr)
+        return 2
     try:
         target = validate_target_ip(args.target)
         package = Path(args.deb).read_bytes()
@@ -316,9 +320,9 @@ def _stage_busybox(args: argparse.Namespace) -> int:
         if confirmation != device.ip:
             print("確認不符，取消；未傳送檔案。", file=sys.stderr)
             return 2
-        result = stage_busybox_in_tmp(client, payload)
+        result = stage_busybox_in_tmp(client, payload, http_port=args.http_port)
         print(f"已傳送並執行 smoke test：{result.target_path}")
-        print(f"大小：{result.size} bytes；SHA-256：{result.sha256}；管理端介面：{result.host_ip}")
+        print(f"大小：{result.size} bytes；SHA-256：{result.sha256}；管理端：{result.host_ip}:{result.host_port}")
         print("下一步仍需一個精確相符且實機驗證過的 Telnet profile；本命令沒有清除 root 密碼或啟動 Telnet。")
         return 0
     except (AcpTransportError, TransferError, OSError, ValueError) as exc:

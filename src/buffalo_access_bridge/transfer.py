@@ -34,11 +34,13 @@ def _route_local_address(target_ip: str) -> str:
 class OneFileHttpServer:
     """Serve exactly one in-memory file on the interface routed to a NAS."""
 
-    def __init__(self, target_ip: str, payload: bytes, filename: str = "busybox") -> None:
+    def __init__(self, target_ip: str, payload: bytes, filename: str = "busybox", port: int = 0) -> None:
         if not payload or len(payload) > 32 * 1024 * 1024:
             raise TransferError("Payload must be between 1 byte and 32 MiB")
         if not filename.isascii() or not filename.replace("-", "").replace("_", "").isalnum():
             raise TransferError("Invalid download filename")
+        if not 0 <= port <= 65535:
+            raise TransferError("HTTP listen port must be 0 (automatic) or 1-65535")
         self.payload = payload
         self.host = _route_local_address(target_ip)
         self.path = f"/{secrets.token_urlsafe(18)}/{filename}"
@@ -67,7 +69,7 @@ class OneFileHttpServer:
             def log_message(self, format, *args):
                 return
 
-        self.server = ThreadingHTTPServer((self.host, 0), Handler)
+        self.server = ThreadingHTTPServer((self.host, port), Handler)
         self.server.daemon_threads = True
         self.server.timeout = 0.5
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -95,9 +97,10 @@ class TransferResult:
     sha256: str
     size: int
     host_ip: str
+    host_port: int
 
 
-def stage_busybox_in_tmp(client: AcpClient, payload: bytes) -> TransferResult:
+def stage_busybox_in_tmp(client: AcpClient, payload: bytes, http_port: int = 0) -> TransferResult:
     """Upload a validated static BusyBox to a fixed tmpfs path via remote wget."""
     target_path = "/tmp/babb-busybox"
     digest = hashlib.sha256(payload).hexdigest()
@@ -113,7 +116,7 @@ def stage_busybox_in_tmp(client: AcpClient, payload: bytes) -> TransferResult:
         except (AcpTransportError, OSError, ValueError):
             pass
 
-    with OneFileHttpServer(client.target_ip, payload, "babb-busybox") as server:
+    with OneFileHttpServer(client.target_ip, payload, "babb-busybox", http_port) as server:
         # Bound the NAS-side fetch so a blocked host firewall does not leave the
         # ACP command handler waiting indefinitely on wget retries.
         command = shlex.join(["wget", "-T", "15", "-t", "1", "-O", target_path, server.url])
@@ -147,4 +150,4 @@ def stage_busybox_in_tmp(client: AcpClient, payload: bytes) -> TransferResult:
     if not smoke_reply.ok:
         cleanup_partial()
         raise AcpTransportError(f"Staged BusyBox did not execute: {smoke_reply.status_name} {smoke_reply.output}".strip())
-    return TransferResult(target_path, digest, len(payload), server.host)
+    return TransferResult(target_path, digest, len(payload), server.host, server.server.server_port)

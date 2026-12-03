@@ -19,8 +19,9 @@ from .profiles import (
     enable_channel,
     find_matching_profile,
     load_profile,
+    restore_telnet_login,
 )
-from .transfer import TransferError, stage_busybox_in_tmp
+from .transfer import TransferError, stage_busybox_from_nas_mirror, stage_busybox_in_tmp
 
 
 def _add_target_options(parser: argparse.ArgumentParser) -> None:
@@ -48,14 +49,19 @@ def build_parser() -> argparse.ArgumentParser:
     diagnostics = subparsers.add_parser("diagnose", help="登入 ACP 並執行固定唯讀探測")
     _add_target_options(diagnostics)
 
-    enable = subparsers.add_parser("enable", help="依已驗證機型 profile 暫時開通服務")
+    enable = subparsers.add_parser("enable", help="依精確相符機型 profile 開通 SSH/Telnet")
     enable.add_argument("channel", choices=("ssh", "telnet"))
     _add_target_options(enable)
     enable_mode = enable.add_mutually_exclusive_group()
     enable_mode.add_argument("--apply", action="store_true", help="執行 profile 的服務啟動動作（預設為 dry-run）")
     enable_mode.add_argument("--dry-run", action="store_true", help="只列出計畫，不傳送寫入命令")
     enable.add_argument("--profile", help="已驗證機型的 profile JSON；不給時搜尋 profiles/*.json")
-    enable.add_argument("--ttl-minutes", type=int, default=15, help="服務運行時間；15 分鐘預設，SSH 可設 0 表示不自動關閉")
+    auto_close = enable.add_mutually_exclusive_group()
+    auto_close.add_argument("--ttl-minutes", type=int, default=15, help="自動關閉時間（預設 15；Telnet 1–120 分鐘）")
+    auto_close.add_argument("--no-auto-shutdown", action="store_true", help="不安排自動關閉；需額外確認且必須手動停用")
+    enable.add_argument("--allow-experimental", action="store_true", help="允許執行 profile 明確標記為 experimental 的通道")
+    enable.add_argument("--allow-empty-root-password", action="store_true", help="明確允許 Telnet 將 root 密碼設為空")
+    enable.add_argument("--keep-root-password-empty", action="store_true", help="停用/到期後仍保留空 root 密碼與復原備份；需搭配 --allow-empty-root-password")
 
     disable = subparsers.add_parser("disable", help="依已驗證機型 profile 關閉服務")
     disable.add_argument("channel", choices=("ssh", "telnet"))
@@ -64,6 +70,13 @@ def build_parser() -> argparse.ArgumentParser:
     disable_mode.add_argument("--apply", action="store_true", help="執行 profile 的服務停止動作")
     disable_mode.add_argument("--dry-run", action="store_true", help="只列出計畫，不傳送寫入命令")
     disable.add_argument("--profile", required=True, help="已驗證機型的 profile JSON")
+
+    restore = subparsers.add_parser("restore-login", help="使用先前備份還原 root 密碼與 securetty")
+    _add_target_options(restore)
+    restore_mode = restore.add_mutually_exclusive_group()
+    restore_mode.add_argument("--apply", action="store_true", help="將備份還原到 NAS")
+    restore_mode.add_argument("--dry-run", action="store_true", help="只檢查目標，不傳送寫入命令")
+    restore.add_argument("--profile", required=True, help="與 NAS 精確相符的 profile JSON")
 
     extract = subparsers.add_parser("extract-busybox", help="在管理端從本機 armhf .deb 安全抽出 static BusyBox")
     extract.add_argument("--deb", required=True, help="本機 Debian .deb 路徑（不會在 NAS 執行 dpkg）")
@@ -75,6 +88,7 @@ def build_parser() -> argparse.ArgumentParser:
     stage.add_argument("--deb", required=True, help="本機 Debian armhf busybox-static .deb 路徑")
     stage.add_argument("--expected-sha256", help="可選：套件檔預期 SHA-256")
     stage.add_argument("--http-port", type=int, default=0, help="管理端 HTTP 監聽埠；0 表示系統自動選擇，可用固定埠設定精確防火牆規則")
+    stage.add_argument("--via-nas-mirror", action="store_true", help="NAS 從固定鏡像下載並驗證 .deb；不需要管理端入站防火牆規則")
     stage.add_argument("--apply", action="store_true", help="要求 NAS 以 wget 拉取檔案並放入 /tmp")
     return parser
 
@@ -157,16 +171,47 @@ def _enable(args: argparse.Namespace) -> int:
     if spec is None:
         print(f"拒絕開通：profile {profile.profile_id!r} 沒有 {args.channel} 設定。", file=sys.stderr)
         return 3
-    if args.ttl_minutes < 0 or args.ttl_minutes > 240:
+    ttl_minutes = 0 if args.no_auto_shutdown else args.ttl_minutes
+    if ttl_minutes < 0 or ttl_minutes > 240:
         print("--ttl-minutes 必須介於 0 到 240。", file=sys.stderr)
         return 2
-    if args.channel == "telnet" and not 1 <= args.ttl_minutes <= 120:
-        print("Telnet 必須設定 1 到 120 分鐘的自動關閉時間。", file=sys.stderr)
+    if not args.no_auto_shutdown and ttl_minutes == 0:
+        print("若不安排自動關閉，請明確使用 --no-auto-shutdown。", file=sys.stderr)
+        return 2
+    if args.channel == "telnet" and ttl_minutes not in {0} and not 1 <= ttl_minutes <= 120:
+        print("Telnet 必須設定 1 到 120 分鐘 TTL，或明確使用 --no-auto-shutdown。", file=sys.stderr)
+        return 2
+    if args.keep_root_password_empty and not args.allow_empty_root_password:
+        print("--keep-root-password-empty 也必須搭配 --allow-empty-root-password。", file=sys.stderr)
+        return 2
+    if args.allow_empty_root_password and args.channel != "telnet":
+        print("SSH 不會由此工具清空 root 密碼；該選項只適用 Telnet。", file=sys.stderr)
+        return 2
+    if args.allow_empty_root_password and not spec.supports_empty_root_password:
+        print("此 profile 未聲明支援 root 空密碼模式。", file=sys.stderr)
+        return 3
+    if args.no_auto_shutdown and args.allow_empty_root_password and not args.keep_root_password_empty:
+        print("無自動關閉且清空 root 密碼時，必須明確選擇 --keep-root-password-empty；否則請使用有限 TTL。", file=sys.stderr)
         return 2
     print(f"目標：{device.ip} / {device.product_id_string or '未知型號'} / 韌體 {device.firmware_version}")
     print(f"要求：開通 {args.channel.upper()}")
-    print("rootfs 可能是唯讀 SquashFS；不會假設 BusyBox、Bash、sudo、編輯器或 ipkg 存在。")
-    print(f"Profile：{profile.profile_id}；只驗證 TCP {spec.port}；TTL：{args.ttl_minutes or '不自動關閉'} 分鐘")
+    ttl_description = "不自動關閉" if args.no_auto_shutdown else f"{ttl_minutes} 分鐘"
+    print(f"Profile：{profile.profile_id}；只驗證 TCP {spec.port}；TTL：{ttl_description}")
+    print("官方韌體限制：此 ACP 管理通道不屬 Buffalo 官方支援的使用流程；不保證此機型/韌體提供或持續允許該服務。韌體更新、重設或重開機可能改變狀態；不保證保固、支援或資料完整性。")
+    print("一旦通道開啟，連線可達範圍內的主機可能嘗試登入；網路隔離、存取控制、復原與後續影響由操作者自行承擔。")
+    if spec.experimental:
+        print("狀態：profile 標記為 experimental；須自行確認相符機型與韌體，並承擔實驗性操作後果。")
+    if args.channel == "telnet":
+        print("Telnet 明文傳輸；可達 TCP 23 的主機可能截取登入內容或嘗試取得 root 權限。")
+    if args.allow_empty_root_password:
+        print("root 密碼將設為空；符合登入條件的主機可能直接取得 root。預設在停用/TTL 到期後還原原始備份。")
+    if args.keep_root_password_empty:
+        print("明確選擇保留空 root 密碼：停用服務或 TTL 到期時不還原 /etc/shadow；備份保留供 babb restore-login 手動復原。此狀態可能跨重開機保留。")
+    if args.no_auto_shutdown:
+        print("已選擇不安排自動關閉；通道將保持到手動 babb disable 或韌體/設備停止服務。")
+    if args.apply and spec.experimental and not args.allow_experimental:
+        print("拒絕執行：此 channel 標記為 experimental；加上 --allow-experimental 並確認風險後才可執行。", file=sys.stderr)
+        return 3
     print(f"啟動動作：{spec.start_command()}")
     if not args.apply:
         print("DRY RUN：未傳送 ACP 寫入命令。確認 profile 後加上 --apply 執行。")
@@ -174,24 +219,54 @@ def _enable(args: argparse.Namespace) -> int:
     password = getpass.getpass("NAS 管理員密碼（不會顯示或儲存）：")
     try:
         client.authenticate(password)
+        if args.channel == "telnet":
+            phrase = f"I ACCEPT UNENCRYPTED ROOT TELNET {device.ip}"
+            if input(f"輸入 {phrase} 確認明文 root Telnet 風險：").strip() != phrase:
+                print("風險確認不符，取消。", file=sys.stderr)
+                return 2
+        if args.allow_empty_root_password:
+            phrase = f"I ACCEPT EMPTY ROOT PASSWORD {device.ip}"
+            if input(f"輸入 {phrase} 確認清空 root 密碼：").strip() != phrase:
+                print("風險確認不符，取消；未清空 root 密碼。", file=sys.stderr)
+                return 2
+        if args.keep_root_password_empty:
+            phrase = f"I ACCEPT KEEP ROOT PASSWORD EMPTY {device.ip}"
+            if input(f"輸入 {phrase} 確認停用後仍保留空 root 密碼：").strip() != phrase:
+                print("風險確認不符，取消。", file=sys.stderr)
+                return 2
+        if args.no_auto_shutdown:
+            phrase = f"I ACCEPT NO AUTO-SHUTDOWN {device.ip}"
+            if input(f"輸入 {phrase} 確認不設自動關閉：").strip() != phrase:
+                print("風險確認不符，取消。", file=sys.stderr)
+                return 2
         confirmation = input(f"輸入目標 IP {device.ip} 以確認執行：").strip()
         if confirmation != device.ip:
             print("確認不符，取消；未執行啟動動作。", file=sys.stderr)
             return 2
-        enable_channel(client, profile, args.channel)
+        enable_channel(
+            client,
+            profile,
+            args.channel,
+            allow_experimental=args.allow_experimental,
+            allow_empty_root_password=args.allow_empty_root_password,
+            keep_root_password_empty=args.keep_root_password_empty,
+            ttl_seconds=ttl_minutes * 60,
+        )
         print(f"TCP {spec.port} 已開啟。")
-        if args.ttl_minutes == 0:
-            print("SSH 將保持啟用直到手動 babb disable 或 NAS 重新開機；不會寫入持久化設定。")
+        if args.no_auto_shutdown:
+            print("不會啟動計時器；請手動執行 babb disable。這不會安裝開機常駐服務。")
             return 0
-        deadline = time.monotonic() + args.ttl_minutes * 60
+        deadline = time.monotonic() + ttl_minutes * 60
         print("計時期間請保持此程序執行；到期時會透過 ACP 嘗試關閉服務。")
         try:
             while time.monotonic() < deadline:
                 time.sleep(min(1.0, deadline - time.monotonic()))
         except KeyboardInterrupt:
             print("收到中斷，立即嘗試關閉服務。")
-        disable_channel(client, profile, args.channel)
+        kept_empty = disable_channel(client, profile, args.channel)
         print(f"TCP {spec.port} 已關閉。")
+        if kept_empty:
+            print("依明確選擇，root 密碼仍為空；如需還原，執行 babb restore-login。")
         return 0
     except (AcpTransportError, OSError, ValueError, ProfileError) as exc:
         print(f"開通/關閉失敗：{exc}", file=sys.stderr)
@@ -245,11 +320,47 @@ def _disable(args: argparse.Namespace) -> int:
         if confirmation != device.ip:
             print("確認不符，取消；未執行停止動作。", file=sys.stderr)
             return 2
-        disable_channel(client, profile, args.channel)
+        kept_empty = disable_channel(client, profile, args.channel)
         print(f"TCP {spec.port} 已關閉。")
+        if kept_empty:
+            print("root 密碼仍為空（依先前明確選擇）；如需還原，執行 babb restore-login。")
         return 0
     except (AcpTransportError, OSError, ValueError, ProfileError) as exc:
         print(f"關閉失敗：{exc}", file=sys.stderr)
+        return 1
+
+
+def _restore_login(args: argparse.Namespace) -> int:
+    client = _client(args)
+    devices = client.discover()
+    if not devices:
+        print("沒有 ACP discovery 回覆；未執行任何變更。", file=sys.stderr)
+        return 2
+    device = devices[0]
+    try:
+        profile = _resolve_profile(device, args.profile)
+    except ProfileError as exc:
+        print(f"拒絕還原：{exc}", file=sys.stderr)
+        return 3
+    if profile is None or "telnet" not in profile.channels:
+        print("指定 profile 不包含符合的 Telnet 設備設定；沒有任何命令送出。", file=sys.stderr)
+        return 3
+    print(f"目標：{device.ip} / profile {profile.profile_id} / 還原 /etc/shadow 與 /etc/securetty 備份")
+    if not args.apply:
+        print("DRY RUN：只會在 Telnet 已停止且備份存在時還原登入檔。")
+        return 0
+    password = getpass.getpass("NAS 管理員密碼（不會顯示或儲存）：")
+    try:
+        client.authenticate(password)
+        confirmation = input(f"輸入目標 IP {device.ip} 以確認還原：").strip()
+        if confirmation != device.ip:
+            print("確認不符，取消；未還原。", file=sys.stderr)
+            return 2
+        restore_telnet_login(client)
+        print("登入備份已還原（若不存在備份，未更動）。")
+        return 0
+    except (AcpTransportError, OSError, ValueError, ProfileError) as exc:
+        print(f"還原失敗：{exc}", file=sys.stderr)
         return 1
 
 
@@ -292,11 +403,15 @@ def _stage_busybox(args: argparse.Namespace) -> int:
         return 2
     device = devices[0]
     print(f"目標：{device.ip} / {device.product_id_string or '未知型號'} / 韌體 {device.firmware_version}")
-    print(f"要放入 /tmp/babb-busybox：{len(payload)} bytes，SHA-256 {digest}")
+    print(f"要放入 /tmp/busybox：{len(payload)} bytes，SHA-256 {digest}")
     print("操作只會寫入暫存 /tmp；不會 remount /、安裝 ipkg、清除 root 密碼或啟動 Telnet。")
     if not args.apply:
-        print("DRY RUN：加上 --apply 才會以 ACP + NAS wget 傳送檔案。")
+        method = "NAS 從固定鏡像下載" if args.via_nas_mirror else "管理端短效 HTTP 伺服器"
+        print(f"DRY RUN：加上 --apply 才會以 {method} 傳送檔案。")
         return 0
+    if args.via_nas_mirror and not args.expected_sha256:
+        print("--via-nas-mirror 需要 --expected-sha256 以釘選下載的 .deb。", file=sys.stderr)
+        return 2
 
     password = getpass.getpass("NAS 管理員密碼（不會顯示或寫入磁碟）：")
     try:
@@ -320,9 +435,20 @@ def _stage_busybox(args: argparse.Namespace) -> int:
         if confirmation != device.ip:
             print("確認不符，取消；未傳送檔案。", file=sys.stderr)
             return 2
-        result = stage_busybox_in_tmp(client, payload, http_port=args.http_port)
+        if args.via_nas_mirror:
+            result = stage_busybox_from_nas_mirror(
+                client,
+                expected_deb_sha256=args.expected_sha256,
+                expected_binary_sha256=digest,
+                binary_size=len(payload),
+            )
+        else:
+            result = stage_busybox_in_tmp(client, payload, http_port=args.http_port)
         print(f"已傳送並執行 smoke test：{result.target_path}")
-        print(f"大小：{result.size} bytes；SHA-256：{result.sha256}；管理端：{result.host_ip}:{result.host_port}")
+        if result.source == "nas-mirror":
+            print(f"大小：{result.size} bytes；SHA-256：{result.sha256}；來源：NAS 固定鏡像直接下載，僅解壓至 /tmp（未安裝套件）。")
+        else:
+            print(f"大小：{result.size} bytes；SHA-256：{result.sha256}；管理端：{result.host_ip}:{result.host_port}")
         print("下一步仍需一個精確相符且實機驗證過的 Telnet profile；本命令沒有清除 root 密碼或啟動 Telnet。")
         return 0
     except (AcpTransportError, TransferError, OSError, ValueError) as exc:
@@ -355,6 +481,8 @@ def main(argv: list[str] | None = None) -> int:
             return _enable(args)
         if args.action == "disable":
             return _disable(args)
+        if args.action == "restore-login":
+            return _restore_login(args)
         if args.action == "extract-busybox":
             return _extract_busybox(args)
         if args.action == "stage-busybox":

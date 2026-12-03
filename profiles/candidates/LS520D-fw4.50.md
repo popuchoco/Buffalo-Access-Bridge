@@ -24,17 +24,20 @@ The ACP Commander workflow stages a static ARM BusyBox in `/tmp`, then starts it
 server on the management host and asks the NAS to fetch the file with `wget`;
 the NAS does not need `dpkg` or an installed BusyBox for the transfer. It does
 still need a compatible downloader, writable/executable `/tmp`, and a `chmod`
-utility. The old `-o` workflow also clears the root password, removes
-`/etc/securetty`, and prepares `/dev/pts` with a devpts mount. Buffalo Access
-Bridge **does not clear the root password or edit `/etc/securetty`**; its profile
-executor can prepare devpts only through explicit per-model `prepare_argvs`.
+utility. The old `-o` workflow also clears the root password and modifies
+terminal-login policy. Buffalo Access Bridge does not copy that workflow by
+default: it leaves the root password unchanged unless the matching profile
+declares the capability and the operator supplies an explicit option and
+interactive risk confirmation. When required, it backs up both login files and
+only adds pseudo-terminal entries; it never removes `/etc/securetty` wholesale.
 
-The new generic helper can extract an armhf package on the management PC and
-stage the static executable in `/tmp/babb-busybox`; it does not start Telnet.
-The channel profile layer requires a readable, non-empty, unlocked root password
-before it will start Telnet, and it never clears that password or edits
-`/etc/securetty`. If the firmware's login policy blocks Telnet root login, that
-candidate should remain unsupported rather than removing the restriction.
+The helper can extract an armhf package on the management PC and stage the static
+executable in `/tmp/busybox`; it does not start Telnet. Telnet remains unavailable
+unless an exact profile matches and required preconditions pass. Finite sessions
+restore backups on stop/expiry; an explicit keep-empty mode retains recovery
+backups and requires `babb restore-login` to revert. No-auto-shutdown is
+separately opt-in. If firmware policy or an executable is incompatible, the
+profile must fail closed rather than guessing a bypass.
 
 ## Sources
 

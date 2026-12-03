@@ -1,0 +1,10 @@
+# Changelog
+
+## 0.2.0
+
+* Add explicit `--no-auto-shutdown` mode for SSH/Telnet, with IP-bound interactive acknowledgement.
+* Keep root-password clearing opt-in. Add `--keep-root-password-empty` and `babb restore-login` for an explicitly preserved empty-password state.
+* Preserve conservative finite-TTL behavior and target-side best-effort recovery for Telnet.
+* Add mandatory official-firmware/support scope messaging and de-identify device-specific diagnostics from public documentation.
+* Bump profile schema to version 2; old schemas must be reviewed and migrated before use.
+* Update BusyBox transfer, THIRD_PARTY attribution and profile lifecycle documentation.

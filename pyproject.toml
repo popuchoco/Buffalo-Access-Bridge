@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "buffalo-access-bridge"
-version = "0.1.0"
-description = "Host-side ACP discovery and diagnostics for Buffalo NAS devices"
+version = "0.2.0"
+description = "Host-side ACP diagnostics and guarded SSH/Telnet lifecycle for Buffalo NAS devices"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { file = "LICENSE" }

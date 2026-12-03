@@ -12,8 +12,13 @@ protocol implementation and documentation in these projects:
 
 The implementation ports ACP packet layout, discovery parsing, and the legacy
 password transformation from ACP Commander source into Python. It deliberately
-does not port the original `-ba` authentication-bypass option, root-password
-clearing workflow, arbitrary interactive shell, or reverse-shell functionality.
+does not port the original `-ba` authentication-bypass option, arbitrary
+interactive shell, or reverse-shell functionality. An experimental Telnet
+profile may clear the root password only after explicit opt-in and IP-bound risk
+confirmation. The conservative default restores backups on stop/expiry; the
+separate `--keep-root-password-empty` and `--no-auto-shutdown` options can leave
+that state in place and require manual recovery. This is an explicit, high-risk
+operator choice, not the original commander's unguarded workflow.
 
 The SourceForge project page lists **GPLv2** and **LGPLv2**. That project-level
 metadata does not identify which license applies to each historical source file;

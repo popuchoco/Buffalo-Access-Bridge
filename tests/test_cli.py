@@ -1,3 +1,5 @@
+from contextlib import redirect_stderr
+import io
 import unittest
 
 from buffalo_access_bridge.cli import _client, build_parser
@@ -22,6 +24,22 @@ class CliTargetTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             _client(args)
+
+    def test_no_auto_shutdown_is_an_explicit_enable_option(self):
+        args = build_parser().parse_args(
+            ["enable", "ssh", "--target", "192.0.2.1", "--no-auto-shutdown", "--apply"]
+        )
+        self.assertTrue(args.no_auto_shutdown)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            build_parser().parse_args(
+                ["enable", "ssh", "--target", "192.0.2.1", "--no-auto-shutdown", "--ttl-minutes", "15"]
+            )
+
+    def test_restore_login_is_available(self):
+        args = build_parser().parse_args(
+            ["restore-login", "--target", "192.0.2.1", "--profile", "profile.json", "--apply"]
+        )
+        self.assertEqual(args.action, "restore-login")
 
 
 if __name__ == "__main__":

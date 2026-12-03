@@ -162,9 +162,9 @@ class AcpClient:
         """
         if self._device is None or self._password is None:
             raise AcpTransportError("Authenticate to the NAS before sending an ACP command")
+        packet = make_command_packet(self.connection_id, self.target_mac, command)
         if not self._authenticated:
             self._authenticate_once()
-        packet = make_command_packet(self.connection_id, self.target_mac, command)
         try:
             return self._exchange(packet, {ACP_COMMAND_REPLY}, timeout=timeout)
         finally:
@@ -180,13 +180,25 @@ class AcpClient:
             return False
 
 
+ROOT_PASSWORD_STATE_COMMAND = (
+    "while IFS=: read user hash rest; do [ \"$user\" = root ] && "
+    "case \"$hash\" in '') echo BABB_ROOT_PASSWORD=EMPTY;; "
+    "!*|\\**) echo BABB_ROOT_PASSWORD=LOCKED;; "
+    "*) echo BABB_ROOT_PASSWORD=SET;; esac; done </etc/shadow"
+)
+
+# Backwards-compatible alias for existing integrations. The richer state
+# command above should be used for new checks because EMPTY and LOCKED differ.
+ROOT_AUTH_STATUS_COMMAND = ROOT_PASSWORD_STATE_COMMAND
+
+
 READ_ONLY_DIAGNOSTIC_COMMANDS = (
     "uname -r",
     "uname -m",
     "while IFS= read -r line; do printf '%s\\n' \"$line\"; done < /proc/mounts",
     "command -v sh; command -v bash; command -v busybox; command -v sshd; command -v dropbear; command -v telnetd; command -v wget; command -v chmod",
     "test -x /etc/init.d/ssh.bak && printf 'BABB_SSH_BAK=present\\n' || printf 'BABB_SSH_BAK=absent\\n'",
-    "while IFS=: read -r user hash rest; do if [ \"$user\" = root ]; then case \"$hash\" in ''|'!'|'!!'|'!*'|'*') printf 'BABB_ROOT_AUTH=NO\\n';; *) printf 'BABB_ROOT_AUTH=YES\\n';; esac; fi; done < /etc/shadow",
+    ROOT_AUTH_STATUS_COMMAND,
 )
 
 

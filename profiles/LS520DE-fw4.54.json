@@ -1,0 +1,42 @@
+{
+  "schema_version": 2,
+  "id": "buffalo-ls520de-fw4.54",
+  "verified": true,
+  "match": {
+    "product_id_string": "\"LS520DE\"",
+    "firmware_regex": "^4\\.540$"
+  },
+  "verification": {
+    "hardware_model": "Buffalo LinkStation LS520DE",
+    "firmware": "4.540"
+  },
+  "channels": {
+    "ssh": {
+      "port": 22,
+      "start_argv": [
+        "/etc/init.d/ssh.bak",
+        "start"
+      ],
+      "stop_argv": [
+        "/etc/init.d/ssh.bak",
+        "stop"
+      ]
+    },
+    "telnet": {
+      "port": 23,
+      "experimental": true,
+      "supports_empty_root_password": true,
+      "supports_pts_root_login": true,
+      "start_argv": [
+        "/bin/sh",
+        "-c",
+        "/tmp/busybox telnetd -F -p 23 -l /bin/login >/dev/null 2>&1 & echo $! > /tmp/babb-telnetd.pid"
+      ],
+      "stop_argv": [
+        "/bin/sh",
+        "-c",
+        "if test -s /tmp/babb-telnetd.pid; then kill \"$(cat /tmp/babb-telnetd.pid)\" 2>/dev/null || true; fi; rm -f /tmp/babb-telnetd.pid"
+      ]
+    }
+  }
+}

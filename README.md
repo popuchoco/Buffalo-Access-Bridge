@@ -2,6 +2,8 @@
 
 Buffalo NAS 的 ACP 維護工具，使用 Python 3.10+ 在管理端執行。工具以**精確相符的機型/韌體 profile** 探索設備、執行固定診斷、暫存相容的 BusyBox，並由使用者明確決定是否啟動 SSH/Telnet。
 
+詳細文件：[操作手冊](docs/OPERATIONS.md)｜[產品架構與系統設計](docs/ARCHITECTURE.md)。
+
 > **官方韌體與支援範圍：** Buffalo 官方下載與產品文件描述其正式支援的韌體、功能及使用方式；本工具透過 ACP 啟動 SSH/Telnet 不屬官方操作流程，也不是 Buffalo 支援或認可的功能。官方韌體可能限制、停止、重設或移除這些通道；更新、還原原廠設定或重新啟動後，服務與登入設定可能改變。官方文件未保證此工具適用、資料安全、保固或售後支援。操作者須自行承擔開通後的存取、資料、設備、支援及復原後果。
 
 以 LS520D 系列為例，請先查看 [Buffalo 官方支援下載頁](https://www.buffalo.jp/support/download/list/?item_code=LS520D)與[官方韌體 4.54 頁面](https://www.buffalo.jp/support/download/detail/?dl_contents_id=60830)。這些頁面列出的正式下載/功能不構成 SSH/Telnet 的官方支援。**不要將某一機型或韌體的 profile 套用到其他型號或版本。**

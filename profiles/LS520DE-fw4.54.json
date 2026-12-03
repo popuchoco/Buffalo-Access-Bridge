@@ -54,6 +54,13 @@
     "reload_argv": [
       "/etc/init.d/ssh.bak",
       "reload"
-    ]
+    ],
+    "pam_empty_password": {
+      "service_path": "/etc/pam.d/sshd",
+      "auth_stack_path": "/etc/pam.d/common-auth",
+      "backup_path": "/etc/.babb-pam-sshd",
+      "override_path": "/etc/pam.d/babb-sshd-auth",
+      "include_line": "@include common-auth"
+    }
   }
 }

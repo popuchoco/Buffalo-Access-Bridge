@@ -84,13 +84,17 @@ babb restore-login --target 192.0.2.10 --profile profiles/LS520DE-fw4.54.json --
 
 ### 暫時允許空密碼 SSH root 登入
 
-`reset-ssh-root` 將 root 密碼設為空，並在 profile 允許時暫時設定 `PermitEmptyPasswords yes`；只限相符 profile，且需明確 opt-in。SSH 服務保持執行。預設 15 分鐘後由管理端及 NAS 端 watchdog 嘗試還原原始 sshd 設定與 root 密碼：
+`reset-ssh-root` 將 root 密碼設為空，並暫時設定 `PermitEmptyPasswords yes`；只限相符 profile，且需明確 opt-in。SSH 服務保持執行。預設 15 分鐘後由管理端及 NAS 端 watchdog 嘗試還原原始 sshd 設定與 root 密碼：
 
 ```text
-babb reset-ssh-root --target 192.0.2.10 --profile profiles/LS520DE-fw4.54.json --ttl-minutes 15 --allow-experimental --apply
+babb reset-ssh-root --target 192.0.2.10 --profile profiles/LS520DE-fw4.54.json --ttl-minutes 15 --allow-experimental --allow-sshd-pam-nullok --apply
 ```
 
-`PermitEmptyPasswords` 是 sshd 全域設定，不限 root；工具會先檢查並拒絕仍有其他空密碼帳號的狀態。若有效設定啟用 `UsePAM`，除非 profile 明確標記已驗證 PAM 可接受空密碼 root SSH，否則工具會拒絕執行；它不會自行放寬 PAM 政策。空密碼 root SSH 仍會讓可連到 TCP 22 的主機直接嘗試以 root 登入。此功能標記為 experimental；執行前需確認網路隔離及復原能力。`--keep-root-password-empty` 會在 TTL 到期後保留空 root 密碼備份，但會還原 sshd 的空密碼限制；`--no-auto-restore` 則不安排自動復原，必須搭配 `--keep-root-password-empty`，並由操作者手動執行 `babb restore-login`。復原仍是 best-effort；斷電、重開機、網路中斷或韌體差異都可能使自動復原失敗。
+`PermitEmptyPasswords` 是 sshd 全域設定，不限 root；工具會先檢查並拒絕仍有其他空密碼帳號的狀態。若有效 `UsePAM=yes`，profile 會核對已知 PAM 版型，複製共用 `common-auth` 成 sshd 專用副本，只在副本中將 `nullok_secure` 改成 `nullok`，再暫時讓 sshd include 該副本；不會修改共用 PAM stack。此操作需 `--allow-sshd-pam-nullok` 及獨立的 IP 綁定風險確認。復原時先還原 sshd PAM service 檔，並刪除副本；裝置端 watchdog 也會嘗試還原。若版型不符或恢復備份路徑已存在，流程會拒絕覆寫。
+
+**重大風險：** 空 root 密碼加上 `PermitEmptyPasswords yes` 和 PAM `nullok`，會讓任何可連到 NAS SSH TCP 22 的主機嘗試以空密碼取得 root 權限。請先以防火牆/VLAN 隔離、只在可信任管理網段使用，並保持管理端連線。TTL/Watchdog 是 best-effort，不是安全邊界；斷電、重開機、網路中斷、程序被終止、韌體差異或備份損壞，都可能使通道或 PAM 放寬未如期還原。官方韌體可能封鎖/覆蓋這些非官方存取方式，工具不保證支援或可復原。此功能標記為 experimental；開通後果由操作者自行承擔。
+
+`--keep-root-password-empty` 會在 TTL 到期後保留空 root 密碼備份，但會還原 sshd/PAM 的臨時放寬；`--no-auto-restore` 則不安排自動復原，必須搭配 `--keep-root-password-empty`，並由操作者手動執行 `babb restore-login`。即使選擇保留空 root 密碼，工具仍會嘗試還原 sshd/PAM 限制。復原仍是 best-effort。
 
 SSH 流程只備份與還原 root 的 `/etc/shadow` 記錄，不回寫整份 shadow 檔，以免覆蓋 TTL 期間其他帳號的密碼變更。
 

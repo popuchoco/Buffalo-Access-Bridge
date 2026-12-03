@@ -1,8 +1,13 @@
 # Changelog
 
+## 0.3.2
+
+* Add an explicit, profile-scoped sshd-only PAM `nullok` overlay for verified `UsePAM=yes` empty-root SSH sessions; preserve the shared auth stack and restore PAM during TTL/manual recovery.
+* Require a separate PAM risk opt-in and document root SSH exposure, watchdog limits, and firmware support risks.
+
 ## 0.3.1
 
-* Fail closed when effective SSH `UsePAM` is enabled unless the matching profile explicitly verifies empty-password root SSH support; do not modify PAM policy automatically.
+* Fail closed when effective SSH `UsePAM` is enabled unless the matching profile explicitly verifies empty-password root SSH support.
 
 ## 0.3.0
 

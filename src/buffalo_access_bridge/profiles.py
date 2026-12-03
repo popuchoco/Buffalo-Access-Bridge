@@ -43,6 +43,15 @@ class ChannelSpec:
 
 
 @dataclass(frozen=True)
+class SshPamEmptyPasswordSpec:
+    service_path: str
+    auth_stack_path: str
+    backup_path: str
+    override_path: str
+    include_line: str = "@include common-auth"
+
+
+@dataclass(frozen=True)
 class SshRootLoginSpec:
     config_path: str
     backup_path: str
@@ -50,7 +59,7 @@ class SshRootLoginSpec:
     effective_argv: tuple[str, ...]
     reload_argv: tuple[str, ...]
     experimental: bool = True
-    supports_pam_empty_root_ssh: bool = False
+    pam_empty_password: SshPamEmptyPasswordSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -160,7 +169,6 @@ def load_profile(path: str | Path) -> DeviceProfile:
         config_path = raw_ssh_root.get("config_path")
         backup_path = raw_ssh_root.get("backup_path")
         experimental = raw_ssh_root.get("experimental", True)
-        supports_pam_empty_root_ssh = raw_ssh_root.get("supports_pam_empty_root_ssh", False)
         for field, value in (("config_path", config_path), ("backup_path", backup_path)):
             if not isinstance(value, str) or re.fullmatch(r"/[A-Za-z0-9._/-]+", value) is None:
                 raise ProfileError(f"ssh_root_login.{field} must be a simple absolute path")
@@ -168,8 +176,32 @@ def load_profile(path: str | Path) -> DeviceProfile:
                 raise ProfileError(f"ssh_root_login.{field} cannot traverse parent directories")
         if not isinstance(experimental, bool):
             raise ProfileError("ssh_root_login.experimental must be a boolean")
-        if not isinstance(supports_pam_empty_root_ssh, bool):
-            raise ProfileError("ssh_root_login.supports_pam_empty_root_ssh must be a boolean")
+        raw_pam = raw_ssh_root.get("pam_empty_password")
+        pam_empty_password = None
+        if raw_pam is not None:
+            if not isinstance(raw_pam, dict):
+                raise ProfileError("ssh_root_login.pam_empty_password must be an object")
+            pam_paths = {}
+            for field in ("service_path", "auth_stack_path", "backup_path", "override_path"):
+                value = raw_pam.get(field)
+                if not isinstance(value, str) or re.fullmatch(r"/[A-Za-z0-9._/-]+", value) is None:
+                    raise ProfileError(f"ssh_root_login.pam_empty_password.{field} must be a simple absolute path")
+                if ".." in value.split("/"):
+                    raise ProfileError(f"ssh_root_login.pam_empty_password.{field} cannot traverse parent directories")
+                pam_paths[field] = value
+            include_line = raw_pam.get("include_line", "@include common-auth")
+            if not isinstance(include_line, str) or re.fullmatch(r"@include [A-Za-z0-9._-]+", include_line) is None:
+                raise ProfileError("ssh_root_login.pam_empty_password.include_line must be a simple @include directive")
+            if not pam_paths["service_path"].startswith("/etc/pam.d/") or not pam_paths["auth_stack_path"].startswith("/etc/pam.d/"):
+                raise ProfileError("PAM service and auth stack paths must be inside /etc/pam.d")
+            if not pam_paths["override_path"].startswith("/etc/pam.d/") or not pam_paths["backup_path"].startswith("/etc/.babb-"):
+                raise ProfileError("PAM override must be under /etc/pam.d and backup must use the /etc/.babb- namespace")
+            if len(pam_paths.values()) != len(set(pam_paths.values())):
+                raise ProfileError("PAM service, auth, backup, and override paths must be distinct")
+            auth_stack_name = pam_paths["auth_stack_path"].rsplit("/", 1)[-1]
+            if include_line != f"@include {auth_stack_name}":
+                raise ProfileError("PAM include_line must refer to the profile-declared auth_stack_path")
+            pam_empty_password = SshPamEmptyPasswordSpec(**pam_paths, include_line=include_line)
         ssh_root_login = SshRootLoginSpec(
             config_path=config_path,
             backup_path=backup_path,
@@ -177,7 +209,7 @@ def load_profile(path: str | Path) -> DeviceProfile:
             effective_argv=_argv(raw_ssh_root.get("effective_argv"), "ssh_root_login.effective_argv"),
             reload_argv=_argv(raw_ssh_root.get("reload_argv"), "ssh_root_login.reload_argv"),
             experimental=experimental,
-            supports_pam_empty_root_ssh=supports_pam_empty_root_ssh,
+            pam_empty_password=pam_empty_password,
         )
     return DeviceProfile(profile_id, product, firmware, channels, ssh_root_login)
 
@@ -279,21 +311,138 @@ def _stage_ssh_shadow_restore_script(client: AcpClient) -> None:
         raise ProfileError("Could not prepare the SSH root-entry restore helper")
 
 
+def _prepare_ssh_pam_empty_passwords(
+    client: AcpClient, spec: SshPamEmptyPasswordSpec
+) -> None:
+    service = shlex.quote(spec.service_path)
+    auth_stack = shlex.quote(spec.auth_stack_path)
+    backup = shlex.quote(spec.backup_path)
+    override = shlex.quote(spec.override_path)
+    include = shlex.quote(spec.include_line)
+    paths = _ssh_root_command(
+        client,
+        f"for x in {backup} {override}; do test ! -e \"$x\" || exit; done; "
+        "echo BABB_SSH_PAM_PATHS_FREE=OK",
+    ).output
+    if "BABB_SSH_PAM_PATHS_FREE=OK" not in paths:
+        raise ProfileError("SSH PAM recovery path is occupied; inspect existing PAM backups before retrying")
+
+    include_count = _ssh_root_command(
+        client, f"grep -Fxc {include} {service}"
+    ).output.strip()
+    if include_count != "1":
+        raise ProfileError("Expected exactly one profile-declared PAM auth include in the sshd service file")
+    secure_nullok_count = _ssh_root_command(
+        client, f"grep -c 'pam_unix.so nullok_secure' {auth_stack}"
+    ).output.strip()
+    if secure_nullok_count != "1":
+        raise ProfileError("Expected exactly one pam_unix nullok_secure rule; refusing to rewrite an unknown PAM stack")
+
+    tools = _ssh_root_command(
+        client,
+        f'for x in cp sed; do command -v "$x" >/dev/null || exit; done; '
+        f"test -r {service} && test -w {service} && test -r {auth_stack} "
+        "&& test -w /etc/pam.d && echo BABB_SSH_PAM_TOOLS=OK",
+    ).output
+    if "BABB_SSH_PAM_TOOLS=OK" not in tools:
+        raise ProfileError("Required PAM files, cp/sed, or writable /etc/pam.d checks failed")
+
+    backed = _ssh_root_command(
+        client,
+        f"cp -p {service} {backup} && echo BABB_SSH_PAM_BACKUP=OK",
+    )
+    if not backed.ok or "BABB_SSH_PAM_BACKUP=OK" not in backed.output:
+        raise ProfileError("Could not create the sshd PAM service rollback copy")
+
+    copied = _ssh_root_command(
+        client, f"cp -p {auth_stack} {override} && echo BABB_SSH_PAM_COPY=OK"
+    )
+    if not copied.ok or "BABB_SSH_PAM_COPY=OK" not in copied.output:
+        raise ProfileError("Could not create the sshd-specific PAM auth copy")
+
+    changed = _ssh_root_command(
+        client,
+        f"sed -i 's/nullok_secure/nullok/' {override} && "
+        f"grep -q 'pam_unix.so nullok' {override} && "
+        f"! grep -q nullok_secure {override} && echo BABB_SSH_PAM_NULL_OK=OK",
+    )
+    if not changed.ok or "BABB_SSH_PAM_NULL_OK=OK" not in changed.output:
+        raise ProfileError("Could not prepare the sshd-specific PAM nullok override")
+
+
+def _activate_ssh_pam_empty_passwords(
+    client: AcpClient, spec: SshPamEmptyPasswordSpec
+) -> None:
+    service = shlex.quote(spec.service_path)
+    include = shlex.quote(spec.include_line)
+    override_include = shlex.quote(f"@include {Path(spec.override_path).name}")
+    # Use a delimiter not present in the validated @include tokens.
+    expression = shlex.quote(f"s|^{spec.include_line}$|@include {Path(spec.override_path).name}|")
+    changed = _ssh_root_command(
+        client,
+        f"sed -i {expression} {service} && grep -Fq {override_include} {service} "
+        f"&& echo BABB_SSH_PAM_OVERRIDE_ACTIVE=OK",
+    )
+    if not changed.ok or "BABB_SSH_PAM_OVERRIDE_ACTIVE=OK" not in changed.output:
+        raise ProfileError("Could not activate the temporary sshd-specific PAM auth stack")
+
+
+def _restore_ssh_pam_empty_passwords(
+    client: AcpClient, spec: SshPamEmptyPasswordSpec
+) -> bool:
+    service = shlex.quote(spec.service_path)
+    backup = shlex.quote(spec.backup_path)
+    override = shlex.quote(spec.override_path)
+    state = _ssh_root_command(
+        client,
+        f"test -f {backup} && echo BABB_SSH_PAM_BACKUP=YES; "
+        f"test -e {override} && echo BABB_SSH_PAM_OVERRIDE=YES",
+    ).output
+    has_backup = "BABB_SSH_PAM_BACKUP=YES" in state
+    has_override = "BABB_SSH_PAM_OVERRIDE=YES" in state
+    if not has_backup and not has_override:
+        return False
+    if not has_backup:
+        raise ProfileError("SSH PAM override exists without its service rollback copy; inspect manually")
+
+    restored = _ssh_root_command(
+        client,
+        f"cp -p {backup} {service} && grep -Fq {shlex.quote(spec.include_line)} {service} "
+        f"&& rm -f {override} {backup} && echo BABB_SSH_PAM_RESTORED=OK",
+    )
+    if not restored.ok or "BABB_SSH_PAM_RESTORED=OK" not in restored.output:
+        raise ProfileError(f"Could not restore sshd PAM policy; backup remains at {spec.backup_path}")
+    return True
+
+
 def _schedule_ssh_root_watchdog(
-    client: AcpClient, spec: SshRootLoginSpec, ttl_seconds: int
+    client: AcpClient,
+    spec: SshRootLoginSpec,
+    ttl_seconds: int,
+    pam_spec: SshPamEmptyPasswordSpec | None = None,
 ) -> None:
     delay = ttl_seconds + 15
     config = shlex.quote(spec.config_path)
     config_backup = shlex.quote(spec.backup_path)
     reload_command = shlex.join(spec.reload_argv)
-    commands = (
+    commands = [
         f"(sleep {delay}; if test -f {config_backup}; then cp -p {config_backup} {config} "
         f"&& {reload_command} && rm -f {config_backup}; fi) >/dev/null 2>&1 & echo WD1",
         f"(sleep {delay + 5}; if test ! -f {_SSH_ROOT_KEEP_MARKER} && "
         f"test -f {_SSH_ROOT_SHADOW_BACKUP} && test -r {_SSH_ROOT_SHADOW_RESTORE_SCRIPT}; then "
         f"/bin/sh {_SSH_ROOT_SHADOW_RESTORE_SCRIPT}; fi) >/dev/null 2>&1 & echo WD2",
-    )
-    for marker, command in zip(("WD1", "WD2"), commands):
+    ]
+    markers = ["WD1", "WD2"]
+    if pam_spec is not None:
+        service = shlex.quote(pam_spec.service_path)
+        backup = shlex.quote(pam_spec.backup_path)
+        override = shlex.quote(pam_spec.override_path)
+        commands.append(
+            f"(sleep {ttl_seconds + 10}; cp -p {backup} {service} "
+            f"&& rm -f {override} {backup}) >/dev/null 2>&1 & echo WD3"
+        )
+        markers.append("WD3")
+    for marker, command in zip(markers, commands):
         reply = _ssh_root_command(client, command)
         if not reply.ok or marker not in reply.output:
             raise ProfileError(f"Could not confirm that the SSH root-login {marker} watchdog was scheduled")
@@ -306,6 +455,7 @@ def reset_ssh_root_password(
     ttl_seconds: int = 900,
     keep_root_password_empty: bool = False,
     allow_experimental: bool = False,
+    allow_pam_empty_passwords: bool = False,
 ) -> None:
     """Temporarily make root's empty password usable for SSH on a reviewed profile."""
     spec = profile.ssh_root_login
@@ -332,10 +482,13 @@ def reset_ssh_root_password(
     usepam = settings.get("usepam")
     if usepam not in {"0", "1", "yes", "no"}:
         raise ProfileError("Could not determine effective UsePAM; refusing to assume empty-password SSH will work")
-    if usepam in {"1", "yes"} and not spec.supports_pam_empty_root_ssh:
-        raise ProfileError(
-            "Effective UsePAM is enabled, but this profile has not verified PAM acceptance of an empty root SSH password"
-        )
+    pam_spec = None
+    if usepam in {"1", "yes"}:
+        pam_spec = spec.pam_empty_password
+        if pam_spec is None:
+            raise ProfileError("Effective UsePAM is enabled, but this profile has no reviewed sshd-specific PAM override")
+        if not allow_pam_empty_passwords:
+            raise ProfileError("Effective UsePAM requires explicit --allow-sshd-pam-nullok consent for the temporary PAM override")
     other_empty = _ssh_root_command(
         client,
         'while IFS=: read u h r; do [ "$u" = root ] || [ -n "$h" ] || '
@@ -397,8 +550,10 @@ def reset_ssh_root_password(
 
     try:
         _stage_ssh_shadow_restore_script(client)
+        if pam_spec is not None:
+            _prepare_ssh_pam_empty_passwords(client, pam_spec)
         if ttl_seconds:
-            _schedule_ssh_root_watchdog(client, spec, ttl_seconds)
+            _schedule_ssh_root_watchdog(client, spec, ttl_seconds, pam_spec)
         if keep_root_password_empty:
             marker = _ssh_root_command(
                 client,
@@ -435,6 +590,8 @@ def reset_ssh_root_password(
         )
         if "BABB_SSHD_RELOADED=OK" not in reloaded.output:
             raise ProfileError("Could not reload sshd with the validated temporary config")
+        if pam_spec is not None:
+            _activate_ssh_pam_empty_passwords(client, pam_spec)
     except Exception as exc:
         try:
             restore_ssh_root_password(client, profile, restore_password=True)
@@ -467,7 +624,17 @@ def restore_ssh_root_password(
     has_shadow = "BABB_SSH_SHADOW_BACKUP=YES" in state
     has_config = "BABB_SSH_CONFIG_BACKUP=YES" in state
     has_marker = "BABB_SSH_KEEP_ROOT_EMPTY=YES" in state
-    if not has_shadow and not has_config:
+    pam_spec = spec.pam_empty_password
+    pam_state = ""
+    if pam_spec is not None:
+        pam_state = _ssh_root_command(
+            client,
+            f"test -f {shlex.quote(pam_spec.backup_path)} && echo BABB_SSH_PAM_BACKUP=YES; "
+            f"test -e {shlex.quote(pam_spec.override_path)} && echo BABB_SSH_PAM_OVERRIDE=YES",
+        ).output
+    has_pam_backup = "BABB_SSH_PAM_BACKUP=YES" in pam_state
+    has_pam_override = "BABB_SSH_PAM_OVERRIDE=YES" in pam_state
+    if not has_shadow and not has_config and not has_pam_backup and not has_pam_override:
         if has_marker:
             raise ProfileError("SSH keep-empty marker exists without recovery files; inspect the NAS manually")
         return False
@@ -475,6 +642,11 @@ def restore_ssh_root_password(
         raise ProfileError("SSH keep-empty marker exists without the root-password backup; inspect the NAS manually")
 
     restoration_errors: list[str] = []
+    if pam_spec is not None and (has_pam_backup or has_pam_override):
+        try:
+            _restore_ssh_pam_empty_passwords(client, pam_spec)
+        except (AcpTransportError, ProfileError) as exc:
+            restoration_errors.append(str(exc))
     if has_config:
         config_restored = False
         try:

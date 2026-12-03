@@ -447,6 +447,28 @@ class ProfileTests(unittest.TestCase):
             path.write_text(json.dumps(data), encoding="utf-8")
             return load_profile(path)
 
+    def _ssh_root_pam_profile(self):
+        data = json.loads(json.dumps(self.data))
+        data["ssh_root_login"] = {
+            "experimental": True,
+            "config_path": "/etc/ssh/sshd_config",
+            "backup_path": "/etc/.babb-sshd-config",
+            "validate_argv": ["/usr/sbin/sshd", "-t"],
+            "effective_argv": ["/usr/sbin/sshd", "-T"],
+            "reload_argv": ["/etc/init.d/ssh.bak", "reload"],
+            "pam_empty_password": {
+                "service_path": "/etc/pam.d/sshd",
+                "auth_stack_path": "/etc/pam.d/common-auth",
+                "backup_path": "/etc/.babb-pam-sshd",
+                "override_path": "/etc/pam.d/babb-sshd-auth",
+                "include_line": "@include common-auth",
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.json"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            return load_profile(path)
+
     def test_ssh_empty_root_password_is_ttl_backed_and_restorable(self):
         class FakeClient:
             target_ip = "192.0.2.5"
@@ -596,6 +618,144 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(ProfileError, "experimental"):
             reset_ssh_root_password(client, profile, ttl_seconds=60)
         self.assertEqual(client.commands, [])
+
+    def test_usepam_requires_explicit_pam_authorization_and_restores_overlay(self):
+        profile = self._ssh_root_pam_profile()
+
+        class FakeClient:
+            target_ip = "192.0.2.5"
+
+            def __init__(self):
+                self.commands = []
+                self.root_state = "SET"
+                self.empty_allowed = False
+                self.shadow_backup = False
+                self.config_backup = False
+                self.pam_backup = False
+                self.pam_override = False
+                self.keep_marker = False
+
+            def tcp_port_open(self, host, port):
+                return port == 22
+
+            def command(self, command, timeout=60.0):
+                self.commands.append(command)
+                if len(command.encode("ascii")) > 210:
+                    raise AssertionError(f"ACP command too long: {len(command.encode('ascii'))}")
+                output = ""
+                if command == ROOT_PASSWORD_STATE_COMMAND:
+                    output = f"BABB_ROOT_PASSWORD={self.root_state}"
+                elif "grep -E '^(permitrootlogin" in command:
+                    empty = "yes" if self.empty_allowed else "no"
+                    output = f"usepam yes\npermitrootlogin yes\npasswordauthentication yes\npermitemptypasswords {empty}"
+                elif "BABB_OTHER_EMPTY" in command:
+                    output = "BABB_OTHER_EMPTY=NO"
+                elif "grep -c '^PermitEmptyPasswords no$'" in command:
+                    output = "1"
+                elif "BABB_SSH_ROOT_TOOLS=OK" in command:
+                    output = "BABB_SSH_ROOT_TOOLS=OK"
+                elif "BABB_SSH_ROOT_PATHS_FREE=OK" in command:
+                    if not any((self.shadow_backup, self.config_backup)):
+                        output = "BABB_SSH_ROOT_PATHS_FREE=OK"
+                elif "BABB_TELNET_LOGIN_CLEAR=OK" in command:
+                    output = "BABB_TELNET_LOGIN_CLEAR=OK"
+                elif "BABB_SSH_SHADOW_BACKUP_CREATED=OK" in command:
+                    self.shadow_backup = True
+                    output = "BABB_SSH_SHADOW_BACKUP_CREATED=OK"
+                elif "BABB_SSH_ROOT_BACKUPS=OK" in command:
+                    self.config_backup = True
+                    output = "BABB_SSH_ROOT_BACKUPS=OK"
+                elif "BABB_SSH_HELPER_LINE=" in command:
+                    output = "BABB_SSH_HELPER_LINE=" + command.rsplit("=", 1)[-1]
+                elif "BABB_SSH_HELPER_READY=OK" in command:
+                    output = "BABB_SSH_HELPER_READY=OK"
+                elif "BABB_SSH_PAM_PATHS_FREE=OK" in command:
+                    if not self.pam_backup and not self.pam_override:
+                        output = "BABB_SSH_PAM_PATHS_FREE=OK"
+                elif "grep -Fxc" in command:
+                    output = "1"
+                elif "grep -c 'pam_unix.so nullok_secure'" in command:
+                    output = "1"
+                elif "BABB_SSH_PAM_TOOLS=OK" in command:
+                    output = "BABB_SSH_PAM_TOOLS=OK"
+                elif "BABB_SSH_PAM_BACKUP=OK" in command:
+                    self.pam_backup = True
+                    output = "BABB_SSH_PAM_BACKUP=OK"
+                elif "BABB_SSH_PAM_COPY=OK" in command:
+                    self.pam_override = True
+                    output = "BABB_SSH_PAM_COPY=OK"
+                elif "BABB_SSH_PAM_NULL_OK=OK" in command:
+                    output = "BABB_SSH_PAM_NULL_OK=OK"
+                elif command.startswith("(sleep "):
+                    output = "WD1" if command.endswith("echo WD1") else "WD2" if command.endswith("echo WD2") else "WD3"
+                elif "passwd -d root" in command:
+                    self.root_state = "EMPTY"
+                    output = "BABB_SSH_ROOT_PASSWORD_CLEARED=OK"
+                elif "sed -i 's/^PermitEmptyPasswords no$/PermitEmptyPasswords yes/'" in command:
+                    self.empty_allowed = True
+                    output = "BABB_SSH_EMPTY_PASSWORD_SET=OK"
+                elif "/usr/sbin/sshd -t" in command:
+                    output = "BABB_SSHD_CONFIG_VALID=OK"
+                elif "/usr/sbin/sshd -T" in command:
+                    empty = "yes" if self.empty_allowed else "no"
+                    output = f"usepam yes\npermitrootlogin yes\npasswordauthentication yes\npermitemptypasswords {empty}"
+                elif "/etc/init.d/ssh.bak reload" in command:
+                    output = "BABB_SSHD_RELOADED=OK"
+                elif "BABB_SSH_PAM_OVERRIDE_ACTIVE=OK" in command:
+                    output = "BABB_SSH_PAM_OVERRIDE_ACTIVE=OK"
+                elif "BABB_SSH_SHADOW_BACKUP=YES" in command:
+                    output = (
+                        ("BABB_SSH_SHADOW_BACKUP=YES\n" if self.shadow_backup else "")
+                        + ("BABB_SSH_CONFIG_BACKUP=YES\n" if self.config_backup else "")
+                        + ("BABB_SSH_KEEP_ROOT_EMPTY=YES\n" if self.keep_marker else "")
+                    )
+                elif "BABB_SSH_PAM_OVERRIDE=YES" in command:
+                    output = (
+                        ("BABB_SSH_PAM_BACKUP=YES\n" if self.pam_backup else "")
+                        + ("BABB_SSH_PAM_OVERRIDE=YES\n" if self.pam_override else "")
+                    )
+                elif "BABB_SSH_PAM_RESTORED=OK" in command:
+                    self.pam_backup = False
+                    self.pam_override = False
+                    output = "BABB_SSH_PAM_RESTORED=OK"
+                elif "cp -p /etc/.babb-sshd-config /etc/ssh/sshd_config" in command:
+                    self.empty_allowed = False
+                    output = "BABB_SSH_CONFIG_RESTORED=OK"
+                elif "BABB_SSH_CONFIG_BACKUP_REMOVED=OK" in command:
+                    self.config_backup = False
+                    output = "BABB_SSH_CONFIG_BACKUP_REMOVED=OK"
+                elif "BABB_SSH_HELPER_PRESENT=YES" in command:
+                    output = "BABB_SSH_HELPER_PRESENT=YES"
+                elif "/bin/sh /tmp/.babb-ssh-restore && echo BABB_SSH_ROOT_PASSWORD_RESTORED=OK" in command:
+                    self.root_state = "SET"
+                    self.shadow_backup = False
+                    self.keep_marker = False
+                    output = "BABB_SSH_ROOT_PASSWORD_RESTORED=OK"
+                return AcpReply(command=0xCA10, status=0, status_name="ACP_STATE_OK", output=output)
+
+        client = FakeClient()
+        with self.assertRaisesRegex(ProfileError, "explicit --allow-sshd-pam-nullok"):
+            reset_ssh_root_password(client, profile, ttl_seconds=60, allow_experimental=True)
+        self.assertFalse(client.shadow_backup)
+
+        reset_ssh_root_password(
+            client,
+            profile,
+            ttl_seconds=60,
+            allow_experimental=True,
+            allow_pam_empty_passwords=True,
+        )
+        self.assertTrue(client.pam_backup)
+        self.assertTrue(client.pam_override)
+        self.assertEqual(client.root_state, "EMPTY")
+        self.assertTrue(client.empty_allowed)
+        self.assertTrue(any(command.endswith("echo WD3") for command in client.commands))
+
+        restore_ssh_root_password(client, profile)
+        self.assertFalse(client.pam_backup)
+        self.assertFalse(client.pam_override)
+        self.assertEqual(client.root_state, "SET")
+        self.assertFalse(client.empty_allowed)
 
 
 if __name__ == "__main__":

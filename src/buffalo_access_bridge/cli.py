@@ -64,6 +64,11 @@ def build_parser() -> argparse.ArgumentParser:
     ssh_root_ttl.add_argument("--no-auto-restore", action="store_true", help="不安排自動復原；需搭配 --keep-root-password-empty 並手動 restore-login")
     ssh_root.add_argument("--keep-root-password-empty", action="store_true", help="TTL 到期後仍保留空 root 密碼與復原備份")
     ssh_root.add_argument("--allow-experimental", action="store_true", help="允許執行 profile 明確標記為 experimental 的 SSH 空密碼流程")
+    ssh_root.add_argument(
+        "--allow-sshd-pam-nullok",
+        action="store_true",
+        help="明確允許暫時套用 sshd 專用 PAM nullok 覆寫（只在有效 UsePAM=yes 時）",
+    )
 
     enable = subparsers.add_parser("enable", help="依精確相符機型 profile 開通 SSH/Telnet")
     enable.add_argument("channel", choices=("ssh", "telnet"))
@@ -383,6 +388,9 @@ def _reset_ssh_root(args: argparse.Namespace) -> int:
     print(f"Profile：{profile.profile_id}；SSH root 密碼將設為空；TTL：{ttl_description}")
     print("此功能會暫時設定 PermitEmptyPasswords yes；可連到 TCP 22 的主機可能以空密碼直接登入 root。")
     print("PermitEmptyPasswords 是全域 sshd 設定；工具會先拒絕仍有其他空密碼帳號的狀態。")
+    if profile.ssh_root_login.pam_empty_password is not None:
+        print("若有效 UsePAM=yes，工具會建立 sshd 專用 PAM 副本，僅把 nullok_secure 改為 nullok；不改寫共用 common-auth。")
+        print("PAM 放寬與空 root 密碼會讓可連到 SSH 的主機有機會取得 root；需加 --allow-sshd-pam-nullok 並輸入額外風險確認。")
     print("預設於 TTL 到期時還原 sshd 設定與原 root 密碼；自動復原為 best-effort。")
     if args.keep_root_password_empty:
         print("已選擇保留空 root 密碼；有限 TTL 到期後 sshd 設定會還原，但 root 密碼備份保留供 babb restore-login 復原。")
@@ -394,6 +402,9 @@ def _reset_ssh_root(args: argparse.Namespace) -> int:
     if not args.apply:
         print("DRY RUN：不會清空 root 密碼或改動 sshd_config。加上 --apply 執行。")
         return 0
+    if profile.ssh_root_login.pam_empty_password is not None and not args.allow_sshd_pam_nullok:
+        print("此 profile 的 UsePAM 相容流程需明確加上 --allow-sshd-pam-nullok；未執行任何變更。", file=sys.stderr)
+        return 2
 
     password = getpass.getpass("NAS ACP 管理員密碼（不會顯示或儲存）：")
     try:
@@ -402,6 +413,11 @@ def _reset_ssh_root(args: argparse.Namespace) -> int:
         if input(f"輸入 {phrase} 確認暫時允許空密碼 root SSH：").strip() != phrase:
             print("風險確認不符，取消；未變更 root 密碼或 sshd 設定。", file=sys.stderr)
             return 2
+        if args.allow_sshd_pam_nullok:
+            pam_phrase = f"I ACCEPT SSHD PAM NULL-OK ROOT SSH {device.ip}"
+            if input(f"輸入 {pam_phrase} 確認限時 PAM 放寬：").strip() != pam_phrase:
+                print("PAM 風險確認不符，取消；未變更 root 密碼或 PAM/sshd 設定。", file=sys.stderr)
+                return 2
         if args.keep_root_password_empty:
             keep_phrase = f"I ACCEPT KEEP ROOT PASSWORD EMPTY {device.ip}"
             if input(f"輸入 {keep_phrase} 確認保留空 root 密碼備份：").strip() != keep_phrase:
@@ -423,8 +439,11 @@ def _reset_ssh_root(args: argparse.Namespace) -> int:
             ttl_seconds=ttl_minutes * 60,
             keep_root_password_empty=args.keep_root_password_empty,
             allow_experimental=args.allow_experimental,
+            allow_pam_empty_passwords=args.allow_sshd_pam_nullok,
         )
         print("已暫時啟用空密碼 root SSH；SSH 服務本身保持執行。")
+        if profile.ssh_root_login.pam_empty_password is not None and args.allow_sshd_pam_nullok:
+            print("若本次 UsePAM=yes，已改用 sshd 專用 nullok PAM 副本；共用 PAM stack 未修改。")
         if args.no_auto_restore:
             print("不會啟動計時器；完成後執行 babb restore-login 還原原始 root 密碼與 sshd 設定。")
             return 0

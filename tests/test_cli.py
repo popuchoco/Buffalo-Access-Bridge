@@ -57,6 +57,7 @@ class CliTargetTests(unittest.TestCase):
                 "5",
                 "--keep-root-password-empty",
                 "--allow-experimental",
+                "--allow-sshd-pam-nullok",
                 "--apply",
             ]
         )
@@ -64,6 +65,7 @@ class CliTargetTests(unittest.TestCase):
         self.assertEqual(args.ttl_minutes, 5)
         self.assertTrue(args.keep_root_password_empty)
         self.assertTrue(args.allow_experimental)
+        self.assertTrue(args.allow_sshd_pam_nullok)
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             build_parser().parse_args(
                 [

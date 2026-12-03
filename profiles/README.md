@@ -41,4 +41,6 @@ Only add a channel after validating its exact executable paths, ACP command limi
 
 `--keep-root-password-empty` explicitly preserves the empty root password after service stop/TTL expiry. The tool retains recovery backups and provides `babb restore-login`; that command is allowed only after Telnet is stopped. A no-auto-shutdown session requires `--no-auto-shutdown`, an IP-bound risk acknowledgement, and manual `babb disable`.
 
+An SSH `pam_empty_password` profile entry is a narrowly reviewed compatibility procedure for a known `UsePAM=yes` layout. It must name the exact sshd PAM service, auth stack, a dedicated override path and a rollback path. At runtime the tool verifies the expected include/rule before copying the shared auth stack, changing `nullok_secure` to `nullok` only in that copy, and temporarily switching the sshd include. It never edits shared PAM files. The operation requires an additional explicit CLI flag and IP-bound acknowledgement; TTL/manual recovery must restore the original service file and remove the dedicated copy.
+
 No profile creates startup hooks, remounts a read-only root filesystem, changes firewall policy, or guarantees persistence across firmware updates/reboots. Exact firmware restrictions and recovery procedures must be explained to users before deployment.

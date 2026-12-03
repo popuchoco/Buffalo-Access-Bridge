@@ -47,6 +47,35 @@ class CliTargetTests(unittest.TestCase):
         )
         self.assertEqual(args.action, "restore-login")
 
+    def test_ssh_root_reset_is_ttl_guarded(self):
+        args = build_parser().parse_args(
+            [
+                "reset-ssh-root",
+                "--target",
+                "192.0.2.1",
+                "--ttl-minutes",
+                "5",
+                "--keep-root-password-empty",
+                "--allow-experimental",
+                "--apply",
+            ]
+        )
+        self.assertEqual(args.action, "reset-ssh-root")
+        self.assertEqual(args.ttl_minutes, 5)
+        self.assertTrue(args.keep_root_password_empty)
+        self.assertTrue(args.allow_experimental)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            build_parser().parse_args(
+                [
+                    "reset-ssh-root",
+                    "--target",
+                    "192.0.2.1",
+                    "--no-auto-restore",
+                    "--ttl-minutes",
+                    "5",
+                ]
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+* Add experimental TTL-guarded SSH root empty-password reset with sshd config backup, root-only shadow-entry rollback, validation, reload, and explicit rollback/keep choices.
+* Extend `restore-login` to restore SSH root-login backups as well as Telnet login backups.
+
 ## 0.2.2
 
 * Shorten the Telnet rollback-state probe to fit ACP's 210-byte command limit; test the full enable/disable command sequence against that limit.

@@ -19,6 +19,8 @@ from .profiles import (
     enable_channel,
     find_matching_profile,
     load_profile,
+    reset_ssh_root_password,
+    restore_ssh_root_password,
     restore_telnet_login,
 )
 from .transfer import TransferError, stage_busybox_from_nas_mirror, stage_busybox_in_tmp
@@ -49,6 +51,20 @@ def build_parser() -> argparse.ArgumentParser:
     diagnostics = subparsers.add_parser("diagnose", help="登入 ACP 並執行固定唯讀探測")
     _add_target_options(diagnostics)
 
+    ssh_root = subparsers.add_parser(
+        "reset-ssh-root", help="限時將 SSH root 密碼設為空並暫時允許空密碼登入"
+    )
+    _add_target_options(ssh_root)
+    ssh_root.add_argument("--profile", help="已驗證機型的 profile JSON；不給時搜尋 profiles/*.json")
+    ssh_root_mode = ssh_root.add_mutually_exclusive_group()
+    ssh_root_mode.add_argument("--apply", action="store_true", help="執行空 root 密碼 SSH 設定（預設 dry-run）")
+    ssh_root_mode.add_argument("--dry-run", action="store_true", help="只列出計畫，不傳送寫入命令")
+    ssh_root_ttl = ssh_root.add_mutually_exclusive_group()
+    ssh_root_ttl.add_argument("--ttl-minutes", type=int, help="恢復原始 root 密碼與 sshd 設定的時間（預設 15；1–240 分鐘）")
+    ssh_root_ttl.add_argument("--no-auto-restore", action="store_true", help="不安排自動復原；需搭配 --keep-root-password-empty 並手動 restore-login")
+    ssh_root.add_argument("--keep-root-password-empty", action="store_true", help="TTL 到期後仍保留空 root 密碼與復原備份")
+    ssh_root.add_argument("--allow-experimental", action="store_true", help="允許執行 profile 明確標記為 experimental 的 SSH 空密碼流程")
+
     enable = subparsers.add_parser("enable", help="依精確相符機型 profile 開通 SSH/Telnet")
     enable.add_argument("channel", choices=("ssh", "telnet"))
     _add_target_options(enable)
@@ -71,7 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
     disable_mode.add_argument("--dry-run", action="store_true", help="只列出計畫，不傳送寫入命令")
     disable.add_argument("--profile", required=True, help="已驗證機型的 profile JSON")
 
-    restore = subparsers.add_parser("restore-login", help="使用先前備份還原 root 密碼與 securetty")
+    restore = subparsers.add_parser("restore-login", help="使用先前備份還原 root 密碼、securetty 與 SSH 設定")
     _add_target_options(restore)
     restore_mode = restore.add_mutually_exclusive_group()
     restore_mode.add_argument("--apply", action="store_true", help="將備份還原到 NAS")
@@ -336,6 +352,105 @@ def _disable(args: argparse.Namespace) -> int:
         return 1
 
 
+def _reset_ssh_root(args: argparse.Namespace) -> int:
+    client = _client(args)
+    devices = client.discover()
+    if not devices:
+        print("沒有 ACP discovery 回覆；未執行任何變更。", file=sys.stderr)
+        return 2
+    device = devices[0]
+    try:
+        profile = _resolve_profile(device, args.profile)
+    except ProfileError as exc:
+        print(f"拒絕重設：{exc}", file=sys.stderr)
+        return 3
+    if profile is None or profile.ssh_root_login is None:
+        print("拒絕重設：沒有相符且明確支援 SSH root-empty profile；未送出任何寫入命令。", file=sys.stderr)
+        return 3
+    ttl_minutes = 0 if args.no_auto_restore else (15 if args.ttl_minutes is None else args.ttl_minutes)
+    if args.no_auto_restore and not args.keep_root_password_empty:
+        print("--no-auto-restore 必須搭配 --keep-root-password-empty。", file=sys.stderr)
+        return 2
+    if not args.no_auto_restore and not 1 <= ttl_minutes <= 240:
+        print("--ttl-minutes 必須介於 1 到 240，或明確使用 --no-auto-restore。", file=sys.stderr)
+        return 2
+    if profile.ssh_root_login.experimental and not args.allow_experimental:
+        print("此 profile 的 SSH 空密碼功能標記為 experimental；須加 --allow-experimental。", file=sys.stderr)
+        return 3
+
+    ttl_description = "不自動復原" if args.no_auto_restore else f"{ttl_minutes} 分鐘"
+    print(f"目標：{device.ip} / {device.product_id_string or '未知型號'} / 韌體 {device.firmware_version}")
+    print(f"Profile：{profile.profile_id}；SSH root 密碼將設為空；TTL：{ttl_description}")
+    print("此功能會暫時設定 PermitEmptyPasswords yes；可連到 TCP 22 的主機可能以空密碼直接登入 root。")
+    print("PermitEmptyPasswords 是全域 sshd 設定；工具會先拒絕仍有其他空密碼帳號的狀態。")
+    print("預設於 TTL 到期時還原 sshd 設定與原 root 密碼；自動復原為 best-effort。")
+    if args.keep_root_password_empty:
+        print("已選擇保留空 root 密碼；有限 TTL 到期後 sshd 設定會還原，但 root 密碼備份保留供 babb restore-login 復原。")
+    if args.no_auto_restore:
+        print("不安排自動復原；空密碼 root SSH 與 sshd 設定將保持有效，直到手動執行 babb restore-login。")
+    if not client.tcp_port_open(client.target_ip, 22):
+        print("SSH TCP 22 目前未開啟；請先開通 SSH，再執行此重設流程。", file=sys.stderr)
+        return 2
+    if not args.apply:
+        print("DRY RUN：不會清空 root 密碼或改動 sshd_config。加上 --apply 執行。")
+        return 0
+
+    password = getpass.getpass("NAS ACP 管理員密碼（不會顯示或儲存）：")
+    try:
+        client.authenticate(password)
+        phrase = f"I ACCEPT EMPTY-PASSWORD ROOT SSH {device.ip}"
+        if input(f"輸入 {phrase} 確認暫時允許空密碼 root SSH：").strip() != phrase:
+            print("風險確認不符，取消；未變更 root 密碼或 sshd 設定。", file=sys.stderr)
+            return 2
+        if args.keep_root_password_empty:
+            keep_phrase = f"I ACCEPT KEEP ROOT PASSWORD EMPTY {device.ip}"
+            if input(f"輸入 {keep_phrase} 確認保留空 root 密碼備份：").strip() != keep_phrase:
+                print("風險確認不符，取消。", file=sys.stderr)
+                return 2
+        if args.no_auto_restore:
+            no_auto_phrase = f"I ACCEPT NO AUTO-RESTORE {device.ip}"
+            if input(f"輸入 {no_auto_phrase} 確認不安排自動復原：").strip() != no_auto_phrase:
+                print("風險確認不符，取消。", file=sys.stderr)
+                return 2
+        confirmation = input(f"輸入目標 IP {device.ip} 以確認執行：").strip()
+        if confirmation != device.ip:
+            print("確認不符，取消；未執行 SSH root 密碼重設。", file=sys.stderr)
+            return 2
+
+        reset_ssh_root_password(
+            client,
+            profile,
+            ttl_seconds=ttl_minutes * 60,
+            keep_root_password_empty=args.keep_root_password_empty,
+            allow_experimental=args.allow_experimental,
+        )
+        print("已暫時啟用空密碼 root SSH；SSH 服務本身保持執行。")
+        if args.no_auto_restore:
+            print("不會啟動計時器；完成後執行 babb restore-login 還原原始 root 密碼與 sshd 設定。")
+            return 0
+
+        deadline = time.monotonic() + ttl_minutes * 60
+        print("計時期間請保持此程序執行；NAS 端另排定 watchdog 作為備援，到期時嘗試還原 sshd 設定與 root 密碼。")
+        print("斷電、重開機、網路中斷或韌體差異仍可能使自動復原失敗；必要時以 babb restore-login 手動還原。")
+        try:
+            while time.monotonic() < deadline:
+                time.sleep(min(1.0, deadline - time.monotonic()))
+        except KeyboardInterrupt:
+            print("收到中斷，立即嘗試還原 SSH root 登入設定。")
+        restored_password = restore_ssh_root_password(
+            client, profile, restore_password=not args.keep_root_password_empty
+        )
+        print("原始 sshd 設定已還原。")
+        if restored_password:
+            print("依明確選擇，root 密碼仍為空；如需還原原始密碼，執行 babb restore-login。")
+        else:
+            print("原始 root 密碼已還原。")
+        return 0
+    except (AcpTransportError, OSError, ValueError, ProfileError) as exc:
+        print(f"SSH root 密碼重設/還原失敗：{exc}", file=sys.stderr)
+        return 1
+
+
 def _restore_login(args: argparse.Namespace) -> int:
     client = _client(args)
     devices = client.discover()
@@ -348,12 +463,12 @@ def _restore_login(args: argparse.Namespace) -> int:
     except ProfileError as exc:
         print(f"拒絕還原：{exc}", file=sys.stderr)
         return 3
-    if profile is None or "telnet" not in profile.channels:
-        print("指定 profile 不包含符合的 Telnet 設備設定；沒有任何命令送出。", file=sys.stderr)
+    if profile is None or ("telnet" not in profile.channels and profile.ssh_root_login is None):
+        print("指定 profile 不包含可還原的登入設定；沒有任何命令送出。", file=sys.stderr)
         return 3
-    print(f"目標：{device.ip} / profile {profile.profile_id} / 還原 /etc/shadow 與 /etc/securetty 備份")
+    print(f"目標：{device.ip} / profile {profile.profile_id} / 還原 root 密碼、securetty 與 SSH 設定備份")
     if not args.apply:
-        print("DRY RUN：只會在 Telnet 已停止且備份存在時還原登入檔。")
+        print("DRY RUN：只會還原已存在的 Telnet/SSH 登入備份；不會套用其他設定。")
         return 0
     password = getpass.getpass("NAS 管理員密碼（不會顯示或儲存）：")
     try:
@@ -362,7 +477,9 @@ def _restore_login(args: argparse.Namespace) -> int:
         if confirmation != device.ip:
             print("確認不符，取消；未還原。", file=sys.stderr)
             return 2
-        restore_telnet_login(client)
+        restore_ssh_root_password(client, profile, restore_password=True)
+        if "telnet" in profile.channels:
+            restore_telnet_login(client)
         print("登入備份已還原（若不存在備份，未更動）。")
         return 0
     except (AcpTransportError, OSError, ValueError, ProfileError) as exc:
@@ -483,6 +600,8 @@ def main(argv: list[str] | None = None) -> int:
             return _doctor(args)
         if args.action == "diagnose":
             return _diagnose(args)
+        if args.action == "reset-ssh-root":
+            return _reset_ssh_root(args)
         if args.action == "enable":
             return _enable(args)
         if args.action == "disable":

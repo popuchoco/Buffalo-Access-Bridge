@@ -12,7 +12,7 @@ Buffalo NAS 的 ACP 維護工具，使用 Python 3.10+ 在管理端執行。工�
 * profile 必須與 ACP 回報的產品字串及韌體版本精確相符。沒有 profile、profile 未驗證、必要程式/路徑/檔案狀態不符時，工具拒絕猜測或繼續。
 * ACP discovery 是未認證的 UDP 協議，回覆本身不是設備身份證明；工具只向使用者指定的 `--target` 發送 discovery，不做子網掃描。任何寫入動作仍須 ACP 管理員驗證及目標 IP 互動確認。
 * SSH/Telnet 預設於 TTL 到期後嘗試停用；SSH 預設 15 分鐘，Telnet 為 1–120 分鐘。只有明確帶 `--no-auto-shutdown` 才不排定自動關閉；使用者必須手動停用。此選項不建立開機常駐服務，也不保證重新啟動後的狀態。
-* root 密碼預設不清空。只有 Telnet profile 明確支援且加上 `--allow-empty-root-password` 才會改為空；有限 TTL 下預設在到期/停用時還原備份。若另外加 `--keep-root-password-empty`，工具會保留空密碼及復原備份，即使 Telnet 被停用或 TTL 到期也不會自動恢復。要恢復原密碼，先停用 Telnet，再執行 `babb restore-login`。
+* root 密碼預設不清空。Telnet 可在明確加上 `--allow-empty-root-password` 時暫時清空；SSH 的空 root 密碼採獨立 experimental 流程，會暫時備份並修改 sshd 設定以允許空密碼。兩種流程的有限 TTL 預設都會嘗試還原原始登入狀態；`--keep-root-password-empty` 會保留密碼備份，供 `babb restore-login` 手動還原。
 * Telnet 是未加密的明文協定。任何可連到 NAS TCP 23 的主機都可能監聽認證內容或嘗試取得 root 權限。不要對網際網路公開，也不要在不可信 LAN 使用。
 * 不會假設 NAS 有 BusyBox、Bash、`sudo`、編輯器或 `ipkg`；不 remount 唯讀 rootfs、不寫開機啟動項、不掃描子網、不提供任意 ACP 命令或未授權繞過。
 * 自動復原是 best-effort。NAS 當機、斷電、韌體行為不同、檔案系統故障或網路中斷時，服務/登入狀態可能未如預期回復。操作者須確認實際狀態並對後果負責。
@@ -81,6 +81,18 @@ babb restore-login --target 192.0.2.10 --profile profiles/LS520DE-fw4.54.json --
 ```
 
 `disable` 在「保留空 root」模式只會停止 Telnet 並回復必要的 terminal 設定，不會還原 root 密碼；`restore-login` 會在確認 Telnet 已停止後，使用保留的備份還原 `/etc/shadow` 與 `/etc/securetty`。若復原備份不存在或檔案狀態不符，請停止操作並先人工檢查，不要刪除備份。
+
+### 暫時允許空密碼 SSH root 登入
+
+`reset-ssh-root` 將 root 密碼設為空，並在 profile 允許時暫時設定 `PermitEmptyPasswords yes`；只限相符 profile，且需明確 opt-in。SSH 服務保持執行。預設 15 分鐘後由管理端及 NAS 端 watchdog 嘗試還原原始 sshd 設定與 root 密碼：
+
+```text
+babb reset-ssh-root --target 192.0.2.10 --profile profiles/LS520DE-fw4.54.json --ttl-minutes 15 --allow-experimental --apply
+```
+
+`PermitEmptyPasswords` 是 sshd 全域設定，不限 root；工具會先檢查並拒絕仍有其他空密碼帳號的狀態。空密碼 root SSH 仍會讓可連到 TCP 22 的主機直接嘗試以 root 登入。此功能標記為 experimental；執行前需確認網路隔離及復原能力。`--keep-root-password-empty` 會在 TTL 到期後保留空 root 密碼備份，但會還原 sshd 的空密碼限制；`--no-auto-restore` 則不安排自動復原，必須搭配 `--keep-root-password-empty`，並由操作者手動執行 `babb restore-login`。復原仍是 best-effort；斷電、重開機、網路中斷或韌體差異都可能使自動復原失敗。
+
+SSH 流程只備份與還原 root 的 `/etc/shadow` 記錄，不回寫整份 shadow 檔，以免覆蓋 TTL 期間其他帳號的密碼變更。
 
 ## Profile 與支援範圍
 

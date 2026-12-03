@@ -38,5 +38,22 @@
         "if test -s /tmp/babb-telnetd.pid; then kill \"$(cat /tmp/babb-telnetd.pid)\" 2>/dev/null || true; fi; rm -f /tmp/babb-telnetd.pid"
       ]
     }
+  },
+  "ssh_root_login": {
+    "experimental": true,
+    "config_path": "/etc/ssh/sshd_config",
+    "backup_path": "/etc/.babb-sshd-config",
+    "validate_argv": [
+      "/usr/sbin/sshd",
+      "-t"
+    ],
+    "effective_argv": [
+      "/usr/sbin/sshd",
+      "-T"
+    ],
+    "reload_argv": [
+      "/etc/init.d/ssh.bak",
+      "reload"
+    ]
   }
 }

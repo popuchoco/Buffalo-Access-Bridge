@@ -101,20 +101,50 @@ def stage_busybox_in_tmp(client: AcpClient, payload: bytes) -> TransferResult:
     """Upload a validated static BusyBox to a fixed tmpfs path via remote wget."""
     target_path = "/tmp/babb-busybox"
     digest = hashlib.sha256(payload).hexdigest()
+    free = client.command(
+        "test ! -e /tmp/babb-busybox && printf 'BABB_STAGE_PATH_FREE=yes\\n'"
+    )
+    if "BABB_STAGE_PATH_FREE=yes" not in free.output:
+        raise TransferError(f"Refusing to overwrite existing {target_path}")
+
+    def cleanup_partial() -> None:
+        try:
+            client.command(shlex.join(["rm", "-f", target_path]), timeout=10.0)
+        except (AcpTransportError, OSError, ValueError):
+            pass
+
     with OneFileHttpServer(client.target_ip, payload, "babb-busybox") as server:
-        command = shlex.join(["wget", "-O", target_path, server.url])
-        reply = client.command(command, timeout=90.0)
+        # Bound the NAS-side fetch so a blocked host firewall does not leave the
+        # ACP command handler waiting indefinitely on wget retries.
+        command = shlex.join(["wget", "-T", "15", "-t", "1", "-O", target_path, server.url])
+        try:
+            reply = client.command(command, timeout=30.0)
+        except (AcpTransportError, OSError, ValueError):
+            cleanup_partial()
+            raise
         if not server.wait_for_request(timeout=3.0):
+            cleanup_partial()
             raise TransferError(
                 "NAS did not fetch the payload. Check that its wget exists and the host firewall allows this local HTTP connection."
             )
         if not reply.ok:
+            cleanup_partial()
             raise AcpTransportError(f"NAS wget returned ACP status {reply.status_name}: {reply.output}".strip())
 
-    chmod_reply = client.command(shlex.join(["chmod", "+x", target_path]))
+    try:
+        chmod_reply = client.command(shlex.join(["chmod", "+x", target_path]))
+    except (AcpTransportError, OSError, ValueError):
+        cleanup_partial()
+        raise
     if not chmod_reply.ok:
+        cleanup_partial()
         raise AcpTransportError(f"Could not make staged BusyBox executable: {chmod_reply.status_name} {chmod_reply.output}".strip())
-    smoke_reply = client.command(shlex.join([target_path, "true"]))
+    try:
+        smoke_reply = client.command(shlex.join([target_path, "true"]))
+    except (AcpTransportError, OSError, ValueError):
+        cleanup_partial()
+        raise
     if not smoke_reply.ok:
+        cleanup_partial()
         raise AcpTransportError(f"Staged BusyBox did not execute: {smoke_reply.status_name} {smoke_reply.output}".strip())
     return TransferResult(target_path, digest, len(payload), server.host)

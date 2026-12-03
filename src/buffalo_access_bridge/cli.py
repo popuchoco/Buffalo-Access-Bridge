@@ -12,7 +12,7 @@ from dataclasses import asdict
 from . import __version__
 from .client import AcpClient, AcpTransportError, diagnose, validate_target_ip
 from .deb import DebPackageError, extract_busybox_armhf
-from .protocol import ACP_PORT
+from .protocol import ACP_PORT, normalize_mac
 from .profiles import (
     ProfileError,
     disable_channel,
@@ -25,6 +25,7 @@ from .transfer import TransferError, stage_busybox_in_tmp
 
 def _add_target_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--target", required=True, help="單一 Buffalo NAS IPv4 位址")
+    parser.add_argument("--mac", help="NAS 實際 MAC；部分韌體不回覆 FF:FF:FF:FF:FF:FF discovery 時使用")
     parser.add_argument("--port", type=int, default=ACP_PORT, help=f"ACP UDP 埠，預設 {ACP_PORT}")
     parser.add_argument("--timeout", type=float, default=3.0, help="每次 ACP 回覆逾時秒數")
 
@@ -79,7 +80,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _client(args: argparse.Namespace) -> AcpClient:
     target = validate_target_ip(args.target)
-    return AcpClient(target=target, port=args.port, timeout=args.timeout)
+    client = AcpClient(target=target, port=args.port, timeout=args.timeout)
+    if args.mac:
+        client.target_mac = normalize_mac(args.mac)
+    return client
 
 
 def _discover(args: argparse.Namespace) -> int:
@@ -277,7 +281,7 @@ def _stage_busybox(args: argparse.Namespace) -> int:
     except (OSError, ValueError, DebPackageError) as exc:
         print(f"本機套件檢查失敗：{exc}", file=sys.stderr)
         return 1
-    client = AcpClient(target=target, port=args.port, timeout=args.timeout)
+    client = _client(args)
     devices = client.discover()
     if not devices:
         print("沒有 ACP discovery 回覆；未傳送任何檔案。", file=sys.stderr)

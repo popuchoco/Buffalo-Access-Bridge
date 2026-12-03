@@ -150,10 +150,21 @@ _DEVPTS_STATUS_COMMAND = (
     "done < /proc/mounts; printf 'BABB_DEVPTS=%s\\n' \"$mounted\""
 )
 
+_SECURETTY_PTS_COMMAND = (
+    "allowed=no; if [ -r /etc/securetty ]; then "
+    "while IFS= read -r line; do case \"$line\" in pts|pts/*) allowed=yes;; esac; "
+    "done < /etc/securetty; fi; printf 'BABB_SECURETTY_PTS=%s\\n' \"$allowed\""
+)
+
 
 def _devpts_mounted(client: AcpClient) -> bool:
     reply = client.command(_DEVPTS_STATUS_COMMAND)
     return "BABB_DEVPTS=yes" in reply.output
+
+
+def _securetty_allows_pty(client: AcpClient) -> bool:
+    reply = client.command(_SECURETTY_PTS_COMMAND)
+    return "BABB_SECURETTY_PTS=yes" in reply.output
 
 
 def _run_argvs(client: AcpClient, commands: tuple[tuple[str, ...], ...]) -> None:
@@ -187,6 +198,10 @@ def enable_channel(client: AcpClient, profile: DeviceProfile, channel: str) -> N
         if "BABB_ROOT_AUTH=YES" not in root_state.output:
             raise ProfileError(
                 "Telnet is blocked because a readable, non-empty, unlocked root password was not confirmed; set one through a supported local/admin method first."
+            )
+        if not _securetty_allows_pty(client):
+            raise ProfileError(
+                "Telnet is blocked because /etc/securetty does not explicitly allow pseudo-terminals; refusing to edit it or bypass root login policy."
             )
         if not _devpts_mounted(client):
             if not spec.prepare_argvs:

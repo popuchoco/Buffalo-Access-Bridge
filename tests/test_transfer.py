@@ -26,14 +26,19 @@ class TransferServerTests(unittest.TestCase):
             def __init__(self):
                 self.staged = None
                 self.commands = []
+                self.timeouts = []
 
             def command(self, command, timeout=60.0):
                 self.commands.append(command)
+                self.timeouts.append(timeout)
                 parts = shlex.split(command)
-                if parts and parts[0] == "wget":
+                output = ""
+                if parts[:2] == ["test", "!"]:
+                    output = "BABB_STAGE_PATH_FREE=yes"
+                elif parts and parts[0] == "wget":
                     with urlopen(parts[-1], timeout=3) as response:
                         self.staged = response.read()
-                return AcpReply(command=0xCA10, status=0, status_name="ACP_STATE_OK")
+                return AcpReply(command=0xCA10, status=0, status_name="ACP_STATE_OK", output=output)
 
         client = FakeClient()
         payload = b"validated static test binary"
@@ -41,8 +46,11 @@ class TransferServerTests(unittest.TestCase):
         self.assertEqual(client.staged, payload)
         self.assertEqual(result.target_path, "/tmp/babb-busybox")
         self.assertEqual(result.size, len(payload))
-        self.assertIn("chmod", client.commands[1])
-        self.assertIn("true", client.commands[2])
+        self.assertIn("BABB_STAGE_PATH_FREE", client.commands[0])
+        self.assertEqual(client.timeouts[1], 30.0)
+        self.assertIn("-T 15 -t 1", client.commands[1])
+        self.assertIn("chmod", client.commands[2])
+        self.assertIn("true", client.commands[3])
 
 
 if __name__ == "__main__":

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.3
+
+* Split device profile schema, shared login-state probes, channel orchestration, SSH/PAM lifecycle, and Telnet recovery into focused modules.
+* Keep `profiles.py` as a compatibility facade while the CLI imports the responsibility-specific modules directly.
+
 ## 0.3.2
 
 * Add an explicit, profile-scoped sshd-only PAM `nullok` overlay for verified `UsePAM=yes` empty-root SSH sessions; preserve the shared auth stack and restore PAM during TTL/manual recovery.

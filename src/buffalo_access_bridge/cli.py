@@ -13,16 +13,10 @@ from . import __version__
 from .client import AcpClient, AcpTransportError, diagnose, validate_target_ip
 from .deb import DebPackageError, extract_busybox_armhf
 from .protocol import ACP_PORT, normalize_mac
-from .profiles import (
-    ProfileError,
-    disable_channel,
-    enable_channel,
-    find_matching_profile,
-    load_profile,
-    reset_ssh_root_password,
-    restore_ssh_root_password,
-    restore_telnet_login,
-)
+from .profile_data import ProfileError, find_matching_profile, load_profile
+from .channels import disable_channel, enable_channel
+from .ssh import reset_ssh_root_password, restore_ssh_root_password
+from .telnet import restore_telnet_login
 from .transfer import TransferError, stage_busybox_from_nas_mirror, stage_busybox_in_tmp
 
 

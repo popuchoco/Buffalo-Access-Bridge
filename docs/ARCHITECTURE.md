@@ -62,19 +62,40 @@ flowchart TB
   CLI[cli.py<br/>CLI / dry-run / 確認 / 輸出]
   Client[client.py<br/>UDP ACP transport / auth / diagnostics]
   Protocol[protocol.py<br/>packet framing / discovery parser / legacy transform]
-  Profiles[profiles.py<br/>schema / exact match / lifecycle / TTL / restore]
+  ProfileData[profile_data.py<br/>schema / exact match]
+  Channels[channels.py<br/>SSH/Telnet service lifecycle]
+  SSH[ssh.py<br/>SSH root / PAM / rollback]
+  Telnet[telnet.py<br/>Telnet login / rollback]
+  Login[login_state.py<br/>shared login/TTY probes]
+  Facade[profiles.py<br/>compatibility re-exports]
   Deb[deb.py<br/>Debian archive / ARM ELF validation]
   Transfer[transfer.py<br/>single-file HTTP / NAS mirror transfer]
   JSON[profiles/*.json<br/>固定路徑 / argv / capability]
   Tests[tests/<br/>protocol / profile / transfer / CLI tests]
 
   CLI --> Client
-  CLI --> Profiles
+  CLI --> ProfileData
+  CLI --> Channels
+  CLI --> SSH
+  CLI --> Telnet
   CLI --> Deb
   CLI --> Transfer
   Client --> Protocol
-  Profiles --> Client
-  Profiles --> JSON
+  Channels --> Client
+  Channels --> ProfileData
+  Channels --> Telnet
+  Channels --> Login
+  SSH --> Client
+  SSH --> ProfileData
+  SSH --> Login
+  Telnet --> Client
+  Telnet --> ProfileData
+  Telnet --> Login
+  ProfileData --> JSON
+  Facade -.legacy API.-> ProfileData
+  Facade -.legacy API.-> Channels
+  Facade -.legacy API.-> SSH
+  Facade -.legacy API.-> Telnet
   Transfer --> Client
   Deb --> Transfer
   Tests -.validate.-> CLI
@@ -88,7 +109,12 @@ flowchart TB
 | `cli.py` | 子命令解析、目標/密碼提示、風險詞句、dry-run 與進度 | 沒有 `--apply` 不做寫入；寫入操作需管理員驗證與再次確認目標。 |
 | `client.py` | 指定 IPv4 的 ACP discovery、管理員認證、一次性命令交換、TCP probe | 不做子網掃描；認證資料只存在程式執行記憶體。 |
 | `protocol.py` | ACP 封包編碼/解碼、邊界檢查及相容性轉換 | ACP 命令最大 210 ASCII bytes；無效封包/欄位拒絕解析。 |
-| `profiles.py` | schema 驗證、精確 profile match、服務開關、shadow/PAM 備份、watchdog 與還原 | profile 命令為固定 argv/路徑；未知狀態或備份衝突時停止。 |
+| `profile_data.py` | profile dataclass、schema 驗證、精確 profile match | 載入期驗證 JSON 型別、路徑、argv 與 profile 條件；不執行 NAS 動作。 |
+| `channels.py` | 固定 profile 的 SSH/Telnet start/stop orchestration | 處理前置檢查、TTL、通道狀態驗證及 rollback 呼叫。 |
+| `ssh.py` | SSH root password、sshd 設定、PAM overlay、watchdog 與 restore | 先檢查有效設定及備份路徑；未知狀態拒絕繼續。 |
+| `telnet.py` | BusyBox applet prerequisite、root/securetty backup 與 Telnet restore | 預設不清 root 密碼；Telnet 須 explicit opt-in 且限時。 |
+| `login_state.py` | SSH/Telnet 共用的 root state、devpts/securetty probe 與狀態路徑 | 只包含共用、唯讀狀態探測和固定 marker/path 常數。 |
+| `profiles.py` | 舊 API 的相容性 re-export facade | 新的內部程式碼直接依賴職責模組；保留舊 import path 供既有 caller 使用。 |
 | `deb.py` | 僅在管理端解析 `.deb`，只提取指定 binary，驗證架構及 ELF | 不在 NAS 執行 `dpkg -i`，不安裝套件。 |
 | `transfer.py` | 短效單檔 HTTP、或明確選擇的固定 NAS 鏡像拉取 | 只提供指定 binary；驗證傳送/提取路徑並 smoke-test `/tmp/busybox true`。 |
 | `profiles/*.json` | 精確型號/韌體、固定路徑、argv、能力與 rollback 資料 | 不包含憑證、IP/MAC、唯一設備 ID、診斷紀錄或 firmware 逆向分析。 |
@@ -218,7 +244,12 @@ Profile 是版本化 JSON 相容性資料，包含：
 | `src/buffalo_access_bridge/cli.py` | CLI、互動確認及流程編排 |
 | `src/buffalo_access_bridge/client.py` | ACP client、診斷與 TCP probe |
 | `src/buffalo_access_bridge/protocol.py` | ACP wire-format/parser |
-| `src/buffalo_access_bridge/profiles.py` | profile lifecycle、PAM/登入狀態復原 |
+| `src/buffalo_access_bridge/profile_data.py` | profile schema、dataclass 與 exact match |
+| `src/buffalo_access_bridge/channels.py` | SSH/Telnet service start/stop orchestration |
+| `src/buffalo_access_bridge/ssh.py` | SSH root/PAM lifecycle 與復原 |
+| `src/buffalo_access_bridge/telnet.py` | Telnet login prerequisites 與復原 |
+| `src/buffalo_access_bridge/login_state.py` | 共用登入狀態及 terminal probe |
+| `src/buffalo_access_bridge/profiles.py` | 相容性 re-export facade；新程式碼應 import 職責模組 |
 | `src/buffalo_access_bridge/deb.py` | Debian/ELF 檢查與 binary extraction |
 | `src/buffalo_access_bridge/transfer.py` | BusyBox transfer server與 fixed-mirror workflow |
 | `profiles/*.json` | profile compatibility data |
